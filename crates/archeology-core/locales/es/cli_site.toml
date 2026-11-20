@@ -5,9 +5,11 @@
 # locales/en/cli_site.toml.
 
 [cli.graph]
+building = "Construyendo el grafo del conocimiento…"
 summary = "{notes} notas, {code} archivos de código, {edges} relaciones"
 
 [cli.review]
+reviewing = "Revisando notas, tareas y hallazgos…"
 heading = "== Resumen =="
 progress = "Progreso:  {value}%"
 tasks = "Tareas:    {value}"
@@ -43,6 +45,7 @@ unresolved_links = "aviso: wikilinks sin destino (quedan como texto): {links}"
 # `adoc spec` está desactivado temporalmente (commands/spec.rs no se compila):
 # estos textos se conservan para cuando vuelva.
 [cli.spec]
+evaluating = "Evaluando el cumplimiento de las specs…"
 change_not_found = "no existe el cambio {path}"
 change_invalid = "el cambio {change} no es válido"
 change_valid = "cambio {change} válido"

@@ -14,6 +14,7 @@ yes = "sí"
 no = "no"
 
 [cli.plan]
+building = "Generando el plan de tareas…"
 no_inventory = "no hay inventario; ejecuta `adoc scan` primero"
 profile_small = "pequeño"
 profile_medium = "mediano"
@@ -150,12 +151,15 @@ sum_stale = "{count} notas obsoletas"
 sum_reopened = "{count} tareas reabiertas"
 sum_uncovered = "{count} cambios fuera de la documentación"
 dry_run = "(dry-run: notas, tareas y estado sin cambios)"
+sum_update_tasks = "{count} tareas de actualización"
+update_tasks_hint = "código sin nota → tareas de actualización solo para esos archivos (`adoc inspect`)"
 
 [cli.sync.label]
 compared = "Comparado con"
 watched = "Fuentes vigiladas"
 uncovered = "Fuera de la doc."
 reopened = "Tareas reabiertas"
+update_tasks = "Tareas nuevas"
 next = "Siguiente paso"
 
 [cli.sync.section]
@@ -167,6 +171,7 @@ stale = "Notas marcadas obsoletas ({count})"
 scan = "todavía no hay inventario"
 scan_plan = "{count} archivos cambiados no están documentados; después `adoc inspect`"
 inspect = "volver a documentar las notas obsoletas (tareas reabiertas)"
+update_tasks = "documentar solo lo que cambió (tareas de actualización y reabiertas)"
 no_watched = "primero el agente debe escribir notas con evidencias"
 nothing = "nada que hacer"
 

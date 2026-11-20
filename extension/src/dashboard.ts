@@ -172,7 +172,10 @@ export class DashboardPanel {
         if (this.host.root && TASK_ID.test(String(msg.task)) && typeof msg.text === 'string' && msg.text.trim()) {
           try {
             // `--`: un texto que empieza con `-` no se toma como opción.
-            await cli.exec(this.host.root, ['task', 'answer', msg.task, '--', msg.text.trim()]);
+            await cli.exec(this.host.root, ['task', 'answer', msg.task, '--', msg.text.trim()], {
+              title: t('progress.answer', { id: msg.task }),
+              location: vscode.ProgressLocation.Notification,
+            });
             void vscode.window.showInformationMessage(t('dash.answerSaved', { task: msg.task }));
           } catch (err) {
             void vscode.window.showErrorMessage((err as Error).message);

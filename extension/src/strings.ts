@@ -14,6 +14,15 @@ const en = {
   'status.tooltip': '{name} · profile {profile} · {tasks} tasks, {findings} findings\nClick: open the dashboard',
   'warn.openProjectFolder': 'Open a folder with an archeology-doc project.',
 
+  // ── Progreso mientras corre un comando de adoc en segundo plano ──
+  'progress.default': 'adoc: working…',
+  'progress.status': 'adoc: reading the project status…',
+  'progress.projects': 'adoc: loading registered projects…',
+  'progress.graph': 'adoc: building the knowledge graph…',
+  'progress.answer': 'adoc: saving the answer for {id}…',
+  'progress.agent': 'adoc: configuring the agent {agent}…',
+  'progress.version': 'adoc: checking the installed CLI…',
+
   // ── adoc init ──
   'init.alreadyInitialized': 'already initialized',
   'init.pickFolder': 'Folder where archeology-doc will be initialized',
@@ -344,6 +353,15 @@ const es: Record<Key, string> = {
   // ── Barra de estado y avisos generales ──
   'status.tooltip': '{name} · perfil {profile} · {tasks} tareas, {findings} hallazgos\nClic: abrir el dashboard',
   'warn.openProjectFolder': 'Abre una carpeta con un proyecto de archeology-doc.',
+
+  // ── Progreso mientras corre un comando de adoc en segundo plano ──
+  'progress.default': 'adoc: procesando…',
+  'progress.status': 'adoc: leyendo el estado del proyecto…',
+  'progress.projects': 'adoc: cargando los proyectos registrados…',
+  'progress.graph': 'adoc: construyendo el grafo del conocimiento…',
+  'progress.answer': 'adoc: guardando la respuesta de {id}…',
+  'progress.agent': 'adoc: configurando el agente {agent}…',
+  'progress.version': 'adoc: verificando el CLI instalado…',
 
   // ── adoc init ──
   'init.alreadyInitialized': 'ya inicializada',

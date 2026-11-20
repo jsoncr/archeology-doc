@@ -13,6 +13,7 @@ yes = "yes"
 no = "no"
 
 [cli.plan]
+building = "Building the task plan…"
 no_inventory = "no inventory found; run `adoc scan` first"
 profile_small = "small"
 profile_medium = "medium"
@@ -149,12 +150,15 @@ sum_stale = "{count} notes stale"
 sum_reopened = "{count} tasks reopened"
 sum_uncovered = "{count} changes outside the docs"
 dry_run = "(dry-run: notes, tasks and state left unchanged)"
+sum_update_tasks = "{count} update tasks"
+update_tasks_hint = "code without a note → update tasks only for those files (`adoc inspect`)"
 
 [cli.sync.label]
 compared = "Compared against"
 watched = "Watched sources"
 uncovered = "Outside the docs"
 reopened = "Tasks reopened"
+update_tasks = "New tasks"
 next = "Next step"
 
 [cli.sync.section]
@@ -166,6 +170,7 @@ stale = "Notes marked stale ({count})"
 scan = "no inventory yet"
 scan_plan = "{count} changed files are not documented; then `adoc inspect`"
 inspect = "re-document the stale notes (reopened tasks)"
+update_tasks = "document only what changed (update and reopened tasks)"
 no_watched = "let the agent write notes with evidence first"
 nothing = "nothing to do"
 

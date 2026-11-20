@@ -11,6 +11,7 @@ language_get = "{lang} (origen: {source})"
 language_unset = "language eliminado de {path}"
 
 [cli.init]
+detecting_agents = "Detectando agentes instalados…"
 already_initialized = "el proyecto ya tiene archeology-doc.toml"
 initializing = "Inicializando archeology-doc en {path}"
 detected_agents = "Agentes detectados: {agents}"

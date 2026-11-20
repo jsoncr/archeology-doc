@@ -12,6 +12,21 @@ Este proyecto está documentado con **archeology-doc**. El conocimiento vive en
 4. Antes de cambiar una zona del código, ejecuta `adoc context <ruta> --format markdown`
    (o `--format json`): sus notas, hallazgos abiertos, tests y dependencias en una llamada.
 
+### Al cambiar código
+
+Mantén la documentación al día en la misma sesión, sin rehacer el plan:
+
+1. Antes de tocar una zona, `adoc context <ruta>` (ver arriba).
+2. Al terminar el cambio, ejecuta `adoc sync`. Marca `status: stale` solo las
+   notas que citan los archivos que cambiaste, reabre sus tareas y crea tareas
+   `UPD-<módulo>` para el código nuevo que ninguna nota cita.
+3. Por cada nota marcada `stale`: corrige lo que cambió, actualiza `sources`
+   con `ruta:línea` y `updated`, y vuelve a ponerle `status: draft`.
+4. Si `sync` creó tareas `UPD-…`, documenta esos archivos en la nota del
+   módulo (y agrégalos a `sources`) o déjalas para `adoc inspect`.
+5. Cierra cada tarea que resolviste con `adoc task done <id>` (valida la nota).
+   No ejecutes `adoc plan --force` por un cambio puntual.
+
 ### Al terminar una sesión
 
 - Crea `{{ knowledge_dir }}/memory/sessions/<AAAA-MM-DD>-<tema>.md` (memoria

@@ -2507,6 +2507,56 @@ fn sync_without_notes_explains_and_lists_uncovered_changes() {
 }
 
 #[test]
+fn sync_creates_update_tasks_only_for_undocumented_code() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    git_init(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    sb.run(&["scan"]);
+    sb.run(&["plan"]);
+    // Plan terminado: los cambios nuevos ya no los cubre ninguna tarea del plan.
+    let pending: serde_json::Value =
+        serde_json::from_str(&sb.run(&["task", "list", "--format", "json", "--status", "pending"]))
+            .unwrap();
+    for t in pending.as_array().unwrap() {
+        sb.run(&["task", "done", t["id"].as_str().unwrap(), "--force"]);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    fs::write(sb.root.join("src/extra.py"), "X = 1\n").unwrap();
+    fs::write(sb.root.join("src/data.json"), "{}\n").unwrap();
+
+    // dry-run: informa la tarea pero no la crea.
+    let (_, json) = run_lang(&sb, "en", &["sync", "--dry-run", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["update_tasks"], serde_json::json!(["UPD-src"]), "{json}");
+    assert_eq!(v["next_step"]["command"], "adoc inspect");
+    assert!(!sb.run(&["task", "list"]).contains("UPD-src"));
+
+    // Solo el código (no el JSON) y solo esa tarea pasa a pendiente.
+    let (_, en) = run_lang(&sb, "en", &["sync"]);
+    assert!(en.contains("New tasks") && en.contains("UPD-src"), "{en}");
+    let pending = sb.run(&["task", "list", "--status", "pending"]);
+    assert!(
+        pending.contains("UPD-src") && !pending.contains("T-0"),
+        "{pending}"
+    );
+    let show = sb.run(&["task", "show", "UPD-src"]);
+    assert!(
+        show.contains("src/extra.py") && !show.contains("src/data.json"),
+        "{show}"
+    );
+
+    // Sin archivos nuevos no se vuelve a tocar.
+    let (_, json) = run_lang(&sb, "en", &["sync", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["update_tasks"], serde_json::json!([]), "{json}");
+
+    // `plan` no cuenta las tareas de actualización como un plan distinto.
+    let (_, plan) = run_lang(&sb, "en", &["plan"]);
+    assert!(!plan.contains("not merged"), "{plan}");
+}
+
+#[test]
 fn sync_marks_cited_change_and_dry_run_keeps_everything() {
     let sb = Sandbox::new();
     fixture(&sb.root);

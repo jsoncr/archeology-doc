@@ -12,6 +12,21 @@ This project is documented with **archeology-doc**. The knowledge lives in
 4. Before changing a zone of the code, run `adoc context <path> --format markdown`
    (or `--format json`): its notes, open findings, tests and dependencies in one call.
 
+### When changing code
+
+Keep the documentation up to date in the same session, without rebuilding the plan:
+
+1. Before touching a zone, `adoc context <path>` (see above).
+2. When the change is done, run `adoc sync`. It marks `status: stale` only the
+   notes that cite the files you changed, reopens their tasks and creates
+   `UPD-<module>` tasks for new code that no note cites.
+3. For each note marked `stale`: fix what changed, update `sources` with
+   `path:line` and `updated`, and set it back to `status: draft`.
+4. If `sync` created `UPD-…` tasks, document those files in the module note
+   (and add them to `sources`) or leave them for `adoc inspect`.
+5. Close each task you resolved with `adoc task done <id>` (it validates the note).
+   Do not run `adoc plan --force` for a one-off change.
+
 ### When ending a session
 
 - Create `{{ knowledge_dir }}/memory/sessions/<YYYY-MM-DD>-<topic>.md` (temporary

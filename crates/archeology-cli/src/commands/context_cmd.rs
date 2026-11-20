@@ -89,7 +89,7 @@ pub fn run(project: &Project, args: ContextArgs) -> Result<i32> {
         all_findings: args.all_findings,
         cwd: std::env::current_dir().ok(),
     };
-    let ctx = zone::build(project, &opts);
+    let ctx = crate::ui::with_spinner(t!("cli.context.gathering"), || zone::build(project, &opts));
     match format {
         "json" => println!("{}", serde_json::to_string_pretty(&ctx)?),
         "markdown" => print!("{}", super::context_view::markdown(&ctx)),

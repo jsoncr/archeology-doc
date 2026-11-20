@@ -108,6 +108,7 @@ glossary_objective = "Genera el glosario de términos de negocio: una nota `type
 modules_objective = "Documentar {target}: una nota por módulo con responsabilidad, dependencias, interfaces públicas y riesgos."
 module_single = "el módulo {label}"
 module_multiple = "los módulos {label}"
+sync_objective = "Actualizar la documentación de {target}: los archivos de `# Lee` son nuevos o cambiaron y ninguna nota los cita. Léelos, actualiza (o crea) la nota del módulo con lo que cambió —responsabilidad, interfaces, reglas de negocio y riesgos— y agrega cada archivo a `sources` con evidencia `ruta:línea`, para que `adoc sync` los vigile desde ahora. No reescribas lo que sigue vigente."
 features_objective = "Identificar y documentar sus funcionalidades desde la perspectiva del usuario y del desarrollador (una nota por funcionalidad en features/; ninguna si el código no implementa funcionalidades)."
 tests_objective = "Mapear funcionalidades ↔ tests; listar escenarios cubiertos y faltantes (feliz, errores, bordes, permisos, concurrencia, datos inválidos) en un reporte por funcionalidad en tests/ (cada escenario cubierto con el test que lo cubre como `ruta:línea`)."
 contradictions_objective = "Buscar contradicciones: documentación existente vs código (kind: stale-doc o contradiction), comentarios vs implementación, reglas de negocio duplicadas e inconsistentes (kind: duplication), configuración en conflicto (kind: config). Una nota finding por hallazgo con evidencia ruta:línea en `sources`."

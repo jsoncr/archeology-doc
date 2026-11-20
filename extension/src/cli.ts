@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { language } from './i18n';
+import { language, t } from './i18n';
 import { ProjectRow, Status } from './types';
 
 const TERMINAL_NAME = 'adoc';
@@ -59,8 +59,59 @@ export function terminalEnv(): Record<string, string> {
   return { ADOC_LANG: language() };
 }
 
+/**
+ * Retraso antes de mostrar el indicador: las llamadas rápidas (refrescos al
+ * recuperar el foco) no hacen parpadear la barra de estado.
+ */
+const LOADING_DELAY_MS = 300;
+
+/** Dónde y con qué leyenda se muestra el progreso de un comando. */
+export interface LoadingOptions {
+  /** Leyenda de lo que se procesa; sin ella, una genérica. */
+  title?: string;
+  /** `Window` (barra de estado, discreto) o `Notification` (acciones del usuario). */
+  location?: vscode.ProgressLocation;
+  /** Milisegundos antes de mostrarlo (0 = de inmediato). */
+  delayMs?: number;
+}
+
+/**
+ * Muestra un indicador de carga con leyenda mientras corre `task`. El
+ * resultado (o el error) es el de `task`: el indicador nunca lo cambia.
+ */
+export async function withLoading<T>(task: () => Promise<T>, options: LoadingOptions = {}): Promise<T> {
+  const promise = task();
+  const location = options.location ?? vscode.ProgressLocation.Window;
+  const delay = options.delayMs ?? (location === vscode.ProgressLocation.Window ? LOADING_DELAY_MS : 0);
+  const show = () => {
+    void vscode.window.withProgress(
+      { location, title: options.title ?? t('progress.default') },
+      // El error lo maneja quien llama: aquí solo se espera a que termine.
+      () => promise.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+  };
+  if (delay <= 0) {
+    show();
+    return promise;
+  }
+  const timer = setTimeout(show, delay);
+  try {
+    return await promise;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Ejecuta `adoc <args>` y devuelve stdout; rechaza con stderr si falla. */
-export function exec(root: string, args: string[]): Promise<string> {
+export function exec(root: string, args: string[], loading?: LoadingOptions): Promise<string> {
+  return withLoading(() => run(root, args), loading);
+}
+
+/** `adoc <args>` sin indicador de progreso. */
+function run(root: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       adocPath(),
@@ -85,7 +136,7 @@ export function exec(root: string, args: string[]): Promise<string> {
 /** Versión del CLI, o `undefined` si no está instalado. */
 export async function version(root: string): Promise<string | undefined> {
   try {
-    return (await exec(root, ['--version'])).trim();
+    return (await exec(root, ['--version'], { title: t('progress.version') })).trim();
   } catch {
     return undefined;
   }
@@ -93,7 +144,7 @@ export async function version(root: string): Promise<string | undefined> {
 
 /** Estado completo del proyecto (`adoc status --format json`). */
 export async function status(root: string): Promise<Status> {
-  return JSON.parse(await exec(root, ['status', '--format', 'json'])) as Status;
+  return JSON.parse(await exec(root, ['status', '--format', 'json'], { title: t('progress.status') })) as Status;
 }
 
 /**
@@ -103,13 +154,13 @@ export async function status(root: string): Promise<Status> {
  */
 export async function graph(root: string): Promise<unknown> {
   try {
-    return JSON.parse(await exec(root, ['graph', '--json']));
+    return JSON.parse(await exec(root, ['graph', '--json'], { title: t('progress.graph') }));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (!/unexpected argument|unrecognized|unknown argument|wasn't expected/i.test(message)) {
       throw err;
     }
-    return JSON.parse(await exec(root, ['graph', '--format', 'json']));
+    return JSON.parse(await exec(root, ['graph', '--format', 'json'], { title: t('progress.graph') }));
   }
 }
 
@@ -121,7 +172,9 @@ export function configDir(): string {
 
 /** Proyectos del registro global (`~/.archeology-doc/registry.toml`). */
 export async function projects(): Promise<ProjectRow[]> {
-  return JSON.parse(await exec(os.homedir(), ['projects', 'list', '--format', 'json'])) as ProjectRow[];
+  return JSON.parse(
+    await exec(os.homedir(), ['projects', 'list', '--format', 'json'], { title: t('progress.projects') }),
+  ) as ProjectRow[];
 }
 
 /**

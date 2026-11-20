@@ -85,7 +85,7 @@ fn status(project: &Project, capability: Option<String>, format: &str) -> Result
     if let Some(c) = &capability {
         spec.capabilities.retain(|cap| &cap.name == c);
     }
-    let summary = compliance(project, &spec);
+    let summary = crate::ui::with_spinner(t!("cli.spec.evaluating"), || compliance(project, &spec));
     if format == "json" {
         println!("{}", serde_json::to_string_pretty(&summary)?);
         return Ok(());

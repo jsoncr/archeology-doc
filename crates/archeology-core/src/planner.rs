@@ -1006,6 +1006,97 @@ pub fn task_from_markdown(text: &str) -> Option<(String, String, String)> {
     ))
 }
 
+// ---------------------------------------------------------------------------
+// Tareas de actualización (`adoc sync`)
+// ---------------------------------------------------------------------------
+
+/// Prefijo de las tareas que crea `adoc sync` para código que ninguna nota
+/// cita. `U` va después de `T`: se ejecutan tras las tareas del plan.
+pub const SYNC_TASK_PREFIX: &str = "UPD-";
+
+/// ¿Es una tarea de actualización creada por `sync` (no por `plan`)?
+pub fn is_sync_task(id: &str) -> bool {
+    id.starts_with(SYNC_TASK_PREFIX)
+}
+
+/// Nombre usable en un id de tarea o de archivo: `src/api` → `src-api`.
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() {
+        "root".into()
+    } else {
+        out
+    }
+}
+
+/// Módulo del inventario que contiene `rel` (el de ruta más larga), o
+/// `None` si el archivo está fuera de todos (carpeta nueva).
+fn module_of<'a>(inv: &'a Inventory, rel: &str) -> Option<&'a crate::model::ModuleInfo> {
+    inv.modules
+        .iter()
+        .filter(|m| in_module(m, rel))
+        .max_by_key(|m| m.path.len())
+}
+
+/// Una tarea por módulo con los archivos de código que cambiaron o son
+/// nuevos y que ninguna nota cita. Solo leen esos archivos y actualizan la
+/// nota del módulo: no se reconstruye el plan ni se tocan otras tareas.
+///
+/// Los archivos fuera de cualquier módulo del inventario se agrupan por su
+/// carpeta (su nota se llama como ella).
+pub fn sync_tasks(inv: &Inventory, files: &[String], paths: &PlanPaths) -> Vec<Task> {
+    let know = paths.knowledge.trim_end_matches('/');
+    let lang = paths.lang;
+    // Módulo (nombre de la nota) → archivos.
+    let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for f in files {
+        let name = match module_of(inv, f) {
+            Some(m) => m.name.clone(),
+            None => {
+                let dir = f.rsplit_once('/').map(|(d, _)| d).unwrap_or(".");
+                slug(dir)
+            }
+        };
+        groups.entry(name).or_default().push(f.clone());
+    }
+    groups
+        .into_iter()
+        .map(|(name, mut read)| {
+            read.sort();
+            read.dedup();
+            Task {
+                task_id: format!("{SYNC_TASK_PREFIX}{}", slug(&name)),
+                kind: TaskType::Module,
+                module: Some(name.clone()),
+                status: TaskStatus::Pending,
+                depends_on: vec![],
+                read,
+                produce: vec![format!("{know}/modules/{name}.md")],
+                objective: tl!(
+                    lang,
+                    "doc.plan.sync_objective",
+                    target = tl!(lang, "doc.plan.module_single", label = name)
+                ),
+            }
+        })
+        .collect()
+}
+
+/// Rutas de la sección `# Leer` de un archivo de tarea.
+pub fn task_read(text: &str) -> Vec<String> {
+    crate::frontmatter::extract_frontmatter(text)
+        .map(|(_, body)| section_items(&body, "read"))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1210,6 +1301,32 @@ mod tests {
         let tasks = build_plan_with(&inv, &PlanSection::default(), &paths, false, &[]);
         assert!(tasks[0].objective.starts_with("Write the system overview"));
         assert!(tasks[1].produce.iter().any(|p| p.ends_with("(optional)")));
+    }
+
+    #[test]
+    fn sync_tasks_group_uncovered_files_by_module() {
+        let mut inv = Inventory::default();
+        inv.modules = vec![module("api", 10, false)];
+        inv.modules[0].path = "src/api".into();
+        inv.modules[0].recursive = true;
+        let files = vec![
+            "src/api/users.rs".to_string(),
+            "src/api/v2/orders.rs".to_string(),
+            "tools/new/gen.py".to_string(),
+        ];
+        let tasks = sync_tasks(&inv, &files, &PlanPaths::default());
+        assert_eq!(tasks.len(), 2);
+        let api = tasks.iter().find(|t| t.task_id == "UPD-api").unwrap();
+        assert_eq!(api.read, vec!["src/api/users.rs", "src/api/v2/orders.rs"]);
+        assert!(api.produce[0].ends_with("modules/api.md"));
+        let new = tasks.iter().find(|t| t.task_id == "UPD-tools-new").unwrap();
+        assert_eq!(new.read, vec!["tools/new/gen.py"]);
+        assert!(tasks
+            .iter()
+            .all(|t| is_sync_task(&t.task_id) && is_valid_task_id(&t.task_id)));
+        // El archivo de tarea conserva la lista de archivos a leer.
+        let md = task_to_markdown(api, &TaskRules::default());
+        assert_eq!(task_read(&md), api.read);
     }
 
     #[test]

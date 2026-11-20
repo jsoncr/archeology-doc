@@ -47,11 +47,13 @@ impl ReviewReport {
 }
 
 pub fn run(project: &Project, args: ReviewArgs) -> Result<()> {
+    let pb = crate::ui::spinner(t!("cli.review.reviewing"));
     let mut report = build_report(project, args.severity.as_deref())?;
     // El grafo solo aquí: `projects list` usa `build_report` para cada proyecto.
     report.graph = Some(archeology_core::graph::summary(
         &archeology_core::graph::build(project),
     ));
+    pb.finish_and_clear();
     let site_link = site_graph_link(project);
     match args.format.as_str() {
         "json" => println!("{}", serde_json::to_string_pretty(&report)?),

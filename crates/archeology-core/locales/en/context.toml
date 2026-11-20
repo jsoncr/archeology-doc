@@ -27,6 +27,7 @@ marked_sources = "marked stale by adoc sync: changed {sources}"
 pending = "source changed since last sync: {files}; run adoc sync"
 
 [cli.context]
+gathering = "Gathering the documented context…"
 heading = "Context"
 no_match = "No target could be resolved."
 targets = "Targets"

@@ -27,6 +27,7 @@ marked_sources = "marcada como desactualizada por adoc sync: cambió {sources}"
 pending = "la fuente cambió desde el último sync: {files}; ejecuta adoc sync"
 
 [cli.context]
+gathering = "Reuniendo el contexto documentado…"
 heading = "Contexto"
 no_match = "No se pudo resolver ningún objetivo."
 targets = "Objetivos"

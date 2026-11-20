@@ -93,7 +93,9 @@ pub fn run(args: InitArgs) -> Result<()> {
 
     // Detección de agentes instalados (RF-003).
     let mut config = ArcheologyConfig::new(&default_name, default_lang.code());
-    let installed = archeology_agents::adapter::detect_installed(&config.agent.adapters);
+    let installed = crate::ui::with_spinner(t!("cli.init.detecting_agents"), || {
+        archeology_agents::adapter::detect_installed(&config.agent.adapters)
+    });
     let suggested = installed
         .iter()
         .find(|a| *a != "manual")

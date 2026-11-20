@@ -108,6 +108,7 @@ glossary_objective = "Generate the glossary of business terms: one `type: glossa
 modules_objective = "Document {target}: one note per module with responsibility, dependencies, public interfaces and risks."
 module_single = "the module {label}"
 module_multiple = "the modules {label}"
+sync_objective = "Update the documentation of {target}: the files in `# Read` are new or changed and no note cites them. Read them, update (or create) the module note with what changed —responsibility, interfaces, business rules and risks— and add each file to `sources` with `path:line` evidence, so `adoc sync` watches them from now on. Do not rewrite what is still accurate."
 features_objective = "Identify and document their features from the user's and the developer's perspective (one note per feature in features/; none if the code implements no features)."
 tests_objective = "Map features ↔ tests; list covered and missing scenarios (happy path, errors, edge cases, permissions, concurrency, invalid data) in one report per feature in tests/ (each covered scenario with the test that covers it as `path:line`)."
 contradictions_objective = "Look for contradictions: existing documentation vs code (kind: stale-doc or contradiction), comments vs implementation, duplicated and inconsistent business rules (kind: duplication), conflicting configuration (kind: config). One finding note per finding with path:line evidence in `sources`."

@@ -39,13 +39,15 @@ pub fn run(project: &Project, args: PlanArgs) -> Result<()> {
     )?
     .map(|p| p.requirement_ids())
     .unwrap_or_default();
-    let tasks = planner::build_plan_with(
-        &inv,
-        &project.config.plan,
-        &planner::PlanPaths::from_config(&project.config),
-        has_openspec,
-        &requirement_ids,
-    );
+    let tasks = crate::ui::with_spinner(t!("cli.plan.building"), || {
+        planner::build_plan_with(
+            &inv,
+            &project.config.plan,
+            &planner::PlanPaths::from_config(&project.config),
+            has_openspec,
+            &requirement_ids,
+        )
+    });
     let tasks_dir = project.tasks_dir();
     let rules = planner::TaskRules::from_config(&project.config);
     fs::create_dir_all(&tasks_dir)?;
@@ -72,10 +74,13 @@ pub fn run(project: &Project, args: PlanArgs) -> Result<()> {
     );
 
     // Tareas existentes: un plan nuevo no se mezcla con uno anterior distinto.
+    // Las de actualización de `sync` (`UPD-…`) no son del plan: no cuentan
+    // para comparar ni se borran con `--force`.
     let existing: BTreeMap<String, planner::TaskMeta> = fs::read_dir(&tasks_dir)?
         .flatten()
         .filter_map(|e| fs::read_to_string(e.path()).ok())
         .filter_map(|t| planner::parse_task(&t))
+        .filter(|m| !planner::is_sync_task(&m.task_id))
         .map(|m| (m.task_id.clone(), m))
         .collect();
     let filtered = args.module.is_some() || args.r#type.is_some() || args.path.is_some();

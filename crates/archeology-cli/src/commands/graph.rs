@@ -68,7 +68,10 @@ fn mode(args: &GraphArgs) -> Result<Mode> {
 
 pub fn run(project: &Project, args: GraphArgs) -> Result<()> {
     let mode = mode(&args)?;
-    let graph = archeology_core::graph::build(project);
+    // El spinner va a stderr: no ensucia el JSON de `--json` en stdout.
+    let graph = crate::ui::with_spinner(t!("cli.graph.building"), || {
+        archeology_core::graph::build(project)
+    });
     match mode {
         Mode::Json => {
             let json = serde_json::to_string(&graph)?;

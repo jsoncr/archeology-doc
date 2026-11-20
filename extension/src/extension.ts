@@ -419,7 +419,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
     try {
       // `--`: una respuesta que empieza con `-` no se toma como opción.
-      await cli.exec(ctl.root, ['task', 'answer', node.task.id, '--', answer]);
+      await cli.exec(ctl.root, ['task', 'answer', node.task.id, '--', answer], {
+        title: t('progress.answer', { id: node.task.id }),
+        location: vscode.ProgressLocation.Notification,
+      });
       const next = await vscode.window.showInformationMessage(
         t('answer.saved', { id: node.task.id }),
         t('answer.runNow'),
@@ -459,7 +462,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
     const args = ['agent', 'use', pick.label, ...(model ? ['--model', model] : ['--no-model'])];
     try {
-      const out = await cli.exec(ctl.root, args);
+      // `agent use` puede verificar el modelo con el agente: tarda unos segundos.
+      const out = await cli.exec(ctl.root, args, {
+        title: t('progress.agent', { agent: pick.label }),
+        location: vscode.ProgressLocation.Notification,
+      });
       void vscode.window.showInformationMessage(out.trim().split('\n').slice(0, 2).join(' · '));
     } catch (err) {
       void vscode.window.showErrorMessage((err as Error).message);

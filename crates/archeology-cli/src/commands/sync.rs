@@ -40,6 +40,9 @@ pub struct SyncArgs {
     /// Formato de salida.
     #[arg(long, default_value = "text", value_parser = ["text", "json"])]
     format: String,
+    /// No crear tareas de actualización para el código que ninguna nota cita.
+    #[arg(long)]
+    no_tasks: bool,
 }
 
 /// Resultado de `sync` (contrato JSON estable).
@@ -57,6 +60,9 @@ struct SyncReport {
     /// Notas afectadas con `locked: true` (no se tocan).
     locked_notes: Vec<String>,
     reopened_tasks: Vec<String>,
+    /// Tareas de actualización (`UPD-…`) creadas o ampliadas para el código
+    /// que ninguna nota cita: solo esos archivos, sin rehacer el plan.
+    update_tasks: Vec<String>,
     next_step: Option<NextStep>,
 }
 
@@ -209,6 +215,24 @@ pub fn run(project: &Project, args: SyncArgs) -> Result<()> {
     // Reabrir las tareas que producen notas afectadas (RF-122).
     let reopened = reopen_tasks(project, &mut state, &marked, args.dry_run)?;
 
+    // Código sin nota: tareas de actualización solo para esos archivos.
+    let update_tasks = match (&inventory, args.no_tasks) {
+        (Some(inv), false) => {
+            let code: Vec<String> = uncovered
+                .iter()
+                .filter(|u| u.change != "deleted" && is_code(&u.path))
+                .map(|u| u.path.clone())
+                .collect();
+            let tasks = planner::sync_tasks(
+                inv,
+                &code,
+                &planner::PlanPaths::from_config(&project.config),
+            );
+            write_sync_tasks(project, &mut state, &tasks, args.dry_run)?
+        }
+        _ => Vec::new(),
+    };
+
     let watched_notes: BTreeSet<&String> = state.source_to_notes.values().flatten().collect();
     let report = SyncReport {
         compared_against: ComparedAgainst {
@@ -242,6 +266,7 @@ pub fn run(project: &Project, args: SyncArgs) -> Result<()> {
         stale_notes: marked,
         locked_notes: locked,
         reopened_tasks: reopened,
+        update_tasks,
         next_step: None,
     };
     let report = SyncReport {
@@ -288,6 +313,10 @@ fn next_step(r: &SyncReport, has_inventory: bool) -> Option<NextStep> {
     };
     if !has_inventory {
         return step("adoc scan", t!("cli.sync.next.scan"));
+    }
+    // Con tareas de actualización no hace falta rehacer el plan.
+    if !r.update_tasks.is_empty() {
+        return step("adoc inspect", t!("cli.sync.next.update_tasks"));
     }
     if !r.uncovered.is_empty() {
         return step(
@@ -435,6 +464,91 @@ fn is_generated(project: &Project, path: &str) -> bool {
             .iter()
             .any(|d| path.starts_with(&format!("{d}/")))
         || FILES.contains(&path)
+}
+
+/// ¿Archivo de código? (los de configuración, datos o Markdown no generan
+/// tareas: no tienen comportamiento que documentar).
+fn is_code(path: &str) -> bool {
+    archeology_scan::detect::language_for(path)
+        .is_some_and(|l| !planner::NON_CODE_LANGUAGES.contains(&l))
+}
+
+/// Escribe las tareas de actualización sin tocar las demás:
+///
+/// - nueva: se crea en `pending`;
+/// - existente sin terminar: se le suman los archivos nuevos (conserva su estado);
+/// - existente `done`: se reabre solo si hay archivos que no cubría;
+/// - en `running`, `question` o `manual`: no se toca.
+///
+/// Devuelve los ids creados o ampliados.
+fn write_sync_tasks(
+    project: &Project,
+    state: &mut State,
+    tasks: &[archeology_core::model::Task],
+    dry_run: bool,
+) -> Result<Vec<String>> {
+    let mut touched = Vec::new();
+    if tasks.is_empty() {
+        return Ok(touched);
+    }
+    let dir = project.tasks_dir();
+    let rules = planner::TaskRules::from_config(&project.config);
+    // Módulos que una tarea del plan todavía va a documentar: no se duplica.
+    let pending_plan: Vec<planner::TaskMeta> = fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|e| fs::read_to_string(e.path()).ok())
+                .filter_map(|t| planner::parse_task(&t))
+                .filter(|m| !planner::is_sync_task(&m.task_id) && m.status != "done")
+                .collect()
+        })
+        .unwrap_or_default();
+    for task in tasks {
+        let module = task.module.as_deref().unwrap_or_default();
+        if pending_plan
+            .iter()
+            .any(|m| planner::covers_module(m.module.as_deref(), module))
+        {
+            continue;
+        }
+        let path = dir.join(format!("{}.md", task.task_id));
+        let previous = fs::read_to_string(&path).ok();
+        let meta = previous.as_deref().and_then(planner::parse_task);
+        let mut task = task.clone();
+        let status = match (&previous, &meta) {
+            (Some(text), Some(meta)) => {
+                // En ejecución, esperando respuesta o exportada a mano: reescribirla
+                // perdería las respuestas y el contexto que ya tiene el archivo.
+                if matches!(meta.status.as_str(), "running" | "question" | "manual") {
+                    continue;
+                }
+                let old = planner::task_read(text);
+                if task.read.iter().all(|f| old.contains(f)) {
+                    continue; // nada nuevo para esta tarea
+                }
+                let mut read: BTreeSet<String> = old.into_iter().collect();
+                read.extend(task.read.iter().cloned());
+                task.read = read.into_iter().collect();
+                if meta.status == "done" {
+                    "pending".to_string()
+                } else {
+                    meta.status.clone()
+                }
+            }
+            _ => "pending".to_string(),
+        };
+        if !dry_run {
+            fs::create_dir_all(&dir)?;
+            let md =
+                planner::set_status_in_markdown(&planner::task_to_markdown(&task, &rules), &status);
+            archeology_core::fsutil::atomic_write(&path, md.as_bytes())?;
+            state.tasks.insert(task.task_id.clone(), status);
+        }
+        touched.push(task.task_id.clone());
+    }
+    touched.sort();
+    Ok(touched)
 }
 
 /// Vuelve a `pending` las tareas `done` cuyo `# Produce` cubre alguna nota.
@@ -612,7 +726,12 @@ fn render(project: &Project, r: &SyncReport) -> String {
             out.push_str(&format!("  {} {}\n", change_mark(u.change), u.path));
         }
         more(&mut out, r.uncovered.len());
-        out.push_str(&format!("  {}\n", ui::dim(&t!("cli.sync.uncovered_hint"))));
+        let hint = if r.update_tasks.is_empty() {
+            t!("cli.sync.uncovered_hint")
+        } else {
+            t!("cli.sync.update_tasks_hint")
+        };
+        out.push_str(&format!("  {}\n", ui::dim(&hint)));
     } else if r.uncovered_method == "unavailable" && r.compared_against.reference.is_none() {
         out.push_str(&format!(
             "{} {}\n",
@@ -646,6 +765,16 @@ fn render(project: &Project, r: &SyncReport) -> String {
             &r.reopened_tasks.join(", "),
         );
     }
+    if !r.update_tasks.is_empty() {
+        if r.reopened_tasks.is_empty() {
+            out.push('\n');
+        }
+        row(
+            &mut out,
+            &t!("cli.sync.label.update_tasks"),
+            &r.update_tasks.join(", "),
+        );
+    }
 
     // Resumen.
     out.push('\n');
@@ -658,6 +787,7 @@ fn render(project: &Project, r: &SyncReport) -> String {
             t!("cli.sync.sum_stale", count = r.stale_notes.len()),
             t!("cli.sync.sum_reopened", count = r.reopened_tasks.len()),
             t!("cli.sync.sum_uncovered", count = r.uncovered.len()),
+            t!("cli.sync.sum_update_tasks", count = r.update_tasks.len()),
         ];
         out.push_str(&parts.join(&ui::dim(" · ")));
         out.push('\n');
