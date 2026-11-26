@@ -283,8 +283,43 @@ pub fn agents_md_state(project: &Project, inv: Option<&Inventory>) -> Result<Age
     })
 }
 
+/// Cómo se escriben los adaptadores y las skills: `scan` los regenera todos;
+/// `sync` solo crea los que faltan en proyectos de versiones anteriores (lo
+/// existente lo mantiene `scan`), y su vista previa no escribe nada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fill {
+    All,
+    Missing,
+    MissingPreview,
+}
+
+/// ¿Falta la pieza? El archivo no existe o no tiene su región gestionada. Un
+/// symlink o algo que no es un archivo lo gestiona el usuario: no falta.
+fn piece_missing(path: &Path, region: &str) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e.into()),
+        Ok(m) if !m.file_type().is_file() => return Ok(false),
+        Ok(_) => {}
+    }
+    let text = crate::fsutil::read_to_string_nofollow(path)?.unwrap_or_default();
+    Ok(!managed::region_names(&text).iter().any(|r| r == region))
+}
+
+/// ¿Le falta a AGENTS.md la región `region`? (`sync` añade la región
+/// `project` solo si falta; la regenera `scan`).
+pub fn agents_md_lacks_region(project: &Project, region: &str) -> Result<bool> {
+    piece_missing(&project.root.join("AGENTS.md"), region)
+}
+
 /// Archivos por herramienta que referencian AGENTS.md sin duplicarlo (RF-101).
 pub fn write_adapters(project: &Project) -> Result<Vec<String>> {
+    fill_adapters(project, Fill::All)
+}
+
+/// Como [`write_adapters`], según `fill`: con `Missing*`, solo los
+/// adaptadores configurados que faltan (creados o que se crearían).
+pub fn fill_adapters(project: &Project, fill: Fill) -> Result<Vec<String>> {
     let mut written = Vec::new();
     let lang = project.doc_lang();
     let pointer = tl!(lang, "doc.adapters.pointer");
@@ -312,6 +347,13 @@ pub fn write_adapters(project: &Project) -> Result<Vec<String>> {
             _ => continue,
         };
         let path = project.root.join(rel);
+        if fill != Fill::All && !piece_missing(&path, "pointer")? {
+            continue;
+        }
+        if fill == Fill::MissingPreview {
+            written.push(rel.to_string());
+            continue;
+        }
         // Regla de Cursor con el nombre anterior del proyecto: se renombra.
         let legacy = project.root.join(".cursor/rules/arqueology-doc.mdc");
         let legacy_is_file = fs::symlink_metadata(&legacy)
@@ -336,6 +378,12 @@ pub fn write_adapters(project: &Project) -> Result<Vec<String>> {
 
 /// Skills reutilizables en `.agents/skills/<nombre>/SKILL.md` (RF-106).
 pub fn write_skills(project: &Project, inv: &Inventory) -> Result<Vec<String>> {
+    fill_skills(project, inv, Fill::All)
+}
+
+/// Como [`write_skills`], según `fill`: con `Missing*`, solo las skills que
+/// faltan (creadas o que se crearían).
+pub fn fill_skills(project: &Project, inv: &Inventory, fill: Fill) -> Result<Vec<String>> {
     let mut written = Vec::new();
     if !project.config.context.skills {
         return Ok(written);
@@ -360,10 +408,32 @@ pub fn write_skills(project: &Project, inv: &Inventory) -> Result<Vec<String>> {
         body.push_str(&format!("\n{}", tl!(lang, "doc.skills.tests_advice")));
         skills.push(("run-tests", tl!(lang, "doc.skills.tests_description"), body));
     }
+    // Con OpenSpec: cerrar el ciclo de un cambio implementado o archivado
+    // documentando la implementación (OpenSpec guarda la intención).
+    if project.config.openspec_enabled(&project.root) {
+        let openspec = project.config.openspec.path.trim_end_matches('/');
+        skills.push((
+            "openspec-docs",
+            tl!(lang, "doc.skills.openspec_description"),
+            tl!(
+                lang,
+                "doc.skills.openspec_body",
+                know = know,
+                openspec = openspec
+            ),
+        ));
+    }
 
     for (name, description, body) in skills {
         let rel = format!(".agents/skills/{name}/SKILL.md");
         let path = project.root.join(&rel);
+        if fill != Fill::All && !piece_missing(&path, "skill")? {
+            continue;
+        }
+        if fill == Fill::MissingPreview {
+            written.push(rel);
+            continue;
+        }
         crate::fsutil::check_no_symlinks(&project.root, &path)?;
         let existing = managed::read_or_default(&path, || {
             format!("---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n")

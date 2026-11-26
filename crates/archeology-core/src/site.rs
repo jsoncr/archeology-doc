@@ -63,7 +63,167 @@ pub struct SidebarItem {
 
 /// Prepara `docs/` para `vitepress dev|build`.
 pub fn prepare(project: &Project) -> Result<SiteReport> {
-    let docs = project.docs_dir();
+    let report = prepare_in(project, &project.docs_dir(), &project.root, None)?;
+    write_llms_txt(project)?;
+    Ok(report)
+}
+
+/// Qué entra en el sitio de un alcance (p. ej. un cliente): las notas
+/// comunes, las de su subárbol y las que lo nombran en `applies_to`; nunca
+/// las de otros alcances ni las de `applies_to` sin él.
+pub struct ScopeFilter {
+    scope: String,
+    /// `output_dir` (relativos a la raíz) de los demás alcances que no
+    /// contienen el suyo: el core (que lo contiene) se queda; los demás
+    /// clientes, no.
+    excluded: Vec<String>,
+}
+
+impl ScopeFilter {
+    /// El alcance debe tener manifiesto en `archeology-doc.tracking/` (activo
+    /// o no: en una variante, el del core también cuenta).
+    pub fn new(project: &Project, scope: &str) -> Result<Self> {
+        let manifests = crate::tracking::load_all(project)?;
+        let Some(own) = manifests.iter().find(|m| m.scope == scope) else {
+            let available: Vec<&str> = manifests.iter().map(|m| m.scope.as_str()).collect();
+            return Err(Error::InvalidConfig(t!(
+                "core.site.unknown_scope",
+                scope = scope,
+                available = available.join(", ")
+            )));
+        };
+        let own_out = own.output();
+        let excluded = manifests
+            .iter()
+            .filter(|m| m.scope != scope)
+            .map(|m| m.output())
+            .filter(|out| !inside(&own_out, out))
+            .collect();
+        Ok(Self {
+            scope: scope.to_string(),
+            excluded,
+        })
+    }
+
+    /// ¿Entra la página `rel` (relativa a la raíz del proyecto) con este
+    /// contenido? Un `applies_to` inválido no se publica a ningún alcance.
+    pub fn includes(&self, rel: &str, text: &str) -> bool {
+        if self.excluded.iter().any(|dir| inside(rel, dir)) {
+            return false;
+        }
+        match NoteFrontmatter::parse(text).and_then(|fm| fm.applies_to()) {
+            Some(Ok(scopes)) => scopes.iter().any(|s| s == &self.scope),
+            Some(Err(())) => false,
+            None => true,
+        }
+    }
+}
+
+/// `rel` es `dir` o está dentro de él.
+fn inside(rel: &str, dir: &str) -> bool {
+    rel == dir || rel.starts_with(&format!("{dir}/"))
+}
+
+/// Carpeta del sitio de un alcance: en el espacio de trabajo, fuera del
+/// repositorio (salida derivada que no se versiona).
+pub fn scope_site_dir(project: &Project, scope: &str) -> PathBuf {
+    project.workspace.join("sites").join(scope)
+}
+
+/// Sitio separado de un alcance (p. ej. un cliente), regenerado de cero en
+/// [`scope_site_dir`]: copia la configuración de VitePress y las páginas del
+/// usuario de `docs/` que le aplican, y compone el vault con
+/// [`ScopeFilter`]. Sin el dashboard ni el grafo (resumen todo el proyecto)
+/// ni `llms.txt` (es del repositorio).
+pub fn prepare_scope(project: &Project, scope: &str) -> Result<(PathBuf, SiteReport)> {
+    let filter = ScopeFilter::new(project, scope)?;
+    let out = scope_site_dir(project, scope);
+    match fs::symlink_metadata(&out) {
+        Ok(m) if m.is_dir() => fs::remove_dir_all(&out)?,
+        Ok(_) => fs::remove_file(&out)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    fs::create_dir_all(&out)?;
+    copy_user_docs(project, &project.docs_dir(), &out, &filter)?;
+    let report = prepare_in(project, &out, &out, Some(&filter))?;
+    Ok((out, report))
+}
+
+/// Páginas del dashboard que resumen todo el proyecto: no van al sitio de
+/// un alcance.
+const DASHBOARD_PAGES: &[&str] = &["estado.md", "hallazgos.md", "preguntas.md"];
+
+/// Copia `docs/` al sitio de un alcance: configuración de VitePress, tema,
+/// recursos y páginas del usuario que le aplican. Lo derivado (vault, specs,
+/// sidebar, caché, build) se regenera o no se copia; la portada pierde la
+/// región `dashboard`. Sin seguir symlinks.
+fn copy_user_docs(project: &Project, docs: &Path, out: &Path, filter: &ScopeFilter) -> Result<()> {
+    let skip_dirs = [
+        WIKI_DIR.to_string(),
+        SPECS_DIR.to_string(),
+        "node_modules".to_string(),
+        ".vitepress/cache".to_string(),
+        ".vitepress/dist".to_string(),
+        format!("public/{}", crate::graph_web::SITE_ASSETS_DIR),
+    ];
+    let graph_page = format!("{}.md", crate::graph_web::SITE_PAGE);
+    let mut stack = vec![docs.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            let rel = path
+                .strip_prefix(docs)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let Ok(kind) = e.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if !skip_dirs.contains(&rel) {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if !kind.is_file()
+                || rel == format!(".vitepress/{SIDEBAR_FILE}")
+                || DASHBOARD_PAGES.contains(&rel.as_str())
+                || rel == graph_page
+            {
+                continue;
+            }
+            let mut bytes = fs::read(&path)?;
+            if rel.ends_with(".md") {
+                let text = String::from_utf8_lossy(&bytes).to_string();
+                if !filter.includes(&project.rel(&path), &text) {
+                    continue;
+                }
+                if rel == "index.md"
+                    && managed::region_names(&text)
+                        .iter()
+                        .any(|r| r == "dashboard")
+                {
+                    bytes = managed::upsert_region(&text, "dashboard", "")?.into_bytes();
+                }
+            }
+            crate::fsutil::write_in_root(out, &out.join(&rel), &bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// Prepara el sitio en `docs` (escribiendo bajo `root`, sin symlinks):
+/// vault, specs y sidebar. Con `filter`, el vault de un alcance.
+fn prepare_in(
+    project: &Project,
+    docs: &Path,
+    root: &Path,
+    filter: Option<&ScopeFilter>,
+) -> Result<SiteReport> {
+    let docs = docs.to_path_buf();
     let mut report = SiteReport::default();
     let lang = project.doc_lang();
 
@@ -88,14 +248,14 @@ pub fn prepare(project: &Project) -> Result<SiteReport> {
     }
     clear_generated(project, &wiki)?;
     if project.config.site.include_knowledge && project.knowledge_dir().is_dir() {
-        report.wiki_pages = copy_vault(project, &wiki, &mut report.unresolved_links)?;
-        mark_generated(project, &wiki)?;
+        report.wiki_pages = copy_vault(project, &wiki, root, filter, &mut report.unresolved_links)?;
+        mark_generated(project, root, &wiki)?;
     }
     clear_generated(project, &specs_out)?;
     let specs_src = project.config.openspec_dir(&project.root).join("specs");
     if project.config.site.include_specs && specs_src.is_dir() {
-        report.spec_pages = copy_specs(&project.root, &specs_src, &specs_out)?;
-        mark_generated(project, &specs_out)?;
+        report.spec_pages = copy_specs(root, &specs_src, &specs_out)?;
+        mark_generated(project, root, &specs_out)?;
     }
 
     let mut groups = Vec::new();
@@ -148,12 +308,10 @@ pub fn prepare(project: &Project) -> Result<SiteReport> {
 
     let vp = docs.join(".vitepress");
     write_if_changed(
-        &project.root,
+        root,
         &vp.join(SIDEBAR_FILE),
         &serde_json::to_string_pretty(&groups)?,
     )?;
-
-    write_llms_txt(project)?;
     Ok(report)
 }
 
@@ -212,11 +370,24 @@ pub fn page_title(file: &Path) -> String {
         })
 }
 
-fn copy_vault(project: &Project, out: &Path, unresolved: &mut Vec<String>) -> Result<usize> {
+/// Copia el vault (con `filter`, solo las notas del alcance): los wikilinks
+/// a notas que no entran quedan como texto plano.
+fn copy_vault(
+    project: &Project,
+    out: &Path,
+    root: &Path,
+    filter: Option<&ScopeFilter>,
+    unresolved: &mut Vec<String>,
+) -> Result<usize> {
     let knowledge = project.knowledge_dir();
     let mut notes = Vec::new();
     collect_md(&knowledge, &mut notes);
     notes.retain(|n| !n.starts_with(knowledge.join("_templates")));
+    if let Some(filter) = filter {
+        notes.retain(|n| {
+            fs::read_to_string(n).is_ok_and(|text| filter.includes(&project.rel(n), &text))
+        });
+    }
 
     // Destinos de wikilinks: ruta relativa sin extensión y nombre de archivo.
     let mut targets: BTreeMap<String, String> = BTreeMap::new();
@@ -239,7 +410,7 @@ fn copy_vault(project: &Project, out: &Path, unresolved: &mut Vec<String>) -> Re
         let converted = convert_wikilinks(&text, |t| targets.get(t).cloned(), unresolved);
         let converted = escape_vue_interpolation(&neutralize_external_links(&converted));
         let dest = out.join(rel);
-        crate::fsutil::write_in_root(&project.root, &dest, converted.as_bytes())?;
+        crate::fsutil::write_in_root(root, &dest, converted.as_bytes())?;
     }
     Ok(notes.len())
 }
@@ -466,10 +637,10 @@ fn clear_generated(project: &Project, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn mark_generated(project: &Project, dir: &Path) -> Result<()> {
+fn mark_generated(project: &Project, root: &Path, dir: &Path) -> Result<()> {
     if fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
         crate::fsutil::write_in_root(
-            &project.root,
+            root,
             &dir.join(GENERATED_MARK),
             format!("{}\n", tl!(project.doc_lang(), "doc.site.generated_mark")).as_bytes(),
         )?;

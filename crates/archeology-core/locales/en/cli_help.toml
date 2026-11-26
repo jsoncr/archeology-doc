@@ -124,6 +124,10 @@ about = "Detect code changes, mark outdated notes and reopen their tasks"
 since = "Compare against a git ref instead of the stored hashes"
 dry_run = "Show what would change without modifying notes, tasks or state"
 format = "Output format"
+no_tasks = "Do not create update tasks for code that no note cites"
+approve = "Approve the active tracking batch after revalidating tasks and evidence (requires a manifest in archeology-doc.tracking/)"
+discard = "Discard the active tracking batch (its open tasks) without touching the manifest or the notes"
+scope = "Tracking scope to work with (required when the project is split into components)"
 
 [cli.help.site]
 about = "VitePress documentation site"
@@ -133,14 +137,19 @@ about = "Install VitePress in the configuration directory, shared by all project
 version = "VitePress version"
 [cli.help.site.sync]
 about = "Regenerate wiki, specs, sidebar and llms.txt without launching VitePress"
+[cli.help.site.sync.arg]
+scope = "Separate site of a scope (e.g. a client): common notes and its own, in the workspace"
 [cli.help.site.dev]
 about = "VitePress development server"
 [cli.help.site.dev.arg]
 yes = "Approve running the project's VitePress configuration (repository JavaScript)"
+scope = "Separate site of a scope (e.g. a client): common notes and its own, in the workspace"
 [cli.help.site.build]
 about = "VitePress production build"
 [cli.help.site.build.arg]
 yes = "Approve running the project's VitePress configuration (repository JavaScript)"
+scope = "Separate site of a scope (e.g. a client): common notes and its own, in the workspace"
+out = "Build folder (by default, the site's `.vitepress/dist`)"
 
 [cli.help.agent]
 about = "List and test agent adapters"

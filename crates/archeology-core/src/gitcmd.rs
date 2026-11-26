@@ -40,13 +40,36 @@ pub fn git_command(dir: &Path) -> Command {
 
 /// Hash completo de `HEAD` en `dir` (None sin git, sin repositorio o sin commits).
 pub fn head_commit(dir: &Path) -> Option<String> {
+    resolve_commit(dir, "HEAD")
+}
+
+/// OID canónico del commit al que resuelve `rev` en `dir`. `None` si no hay
+/// git, no hay repositorio o la revisión no existe. Una `rev` que empieza
+/// por `-` sería una opción de git: se rechaza.
+pub fn resolve_commit(dir: &Path, rev: &str) -> Option<String> {
+    if rev.starts_with('-') {
+        return None;
+    }
     let out = git_command(dir)
-        .args(["rev-parse", "--verify", "-q", "HEAD"])
+        .args(["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")])
         .output()
         .ok()
         .filter(|o| o.status.success())?;
     let hash = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!hash.is_empty()).then_some(hash)
+}
+
+/// `true` si `base` es ancestro de `target` (`merge-base --is-ancestor`).
+/// `None` si git no puede decidirlo (revisión inválida, sin repo…).
+pub fn is_ancestor(dir: &Path, base: &str, target: &str) -> Option<bool> {
+    if base.starts_with('-') || target.starts_with('-') {
+        return None;
+    }
+    git_command(dir)
+        .args(["merge-base", "--is-ancestor", base, target])
+        .output()
+        .ok()
+        .map(|o| o.status.success())
 }
 
 #[cfg(test)]

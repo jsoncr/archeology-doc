@@ -263,6 +263,9 @@ pub enum OutputProblemKind {
     Template,
     /// Frontmatter o evidencias inválidas.
     Invalid,
+    /// Tarea de seguimiento: la nota destino no registra `verified_commit`
+    /// igual al objetivo del lote ni `verification` con la evidencia.
+    MissingEvidence,
 }
 
 /// Problema (error) de una salida de la tarea.
@@ -359,7 +362,7 @@ pub fn validate_task_output(
     optional: &[String],
     since: Option<SystemTime>,
 ) -> Vec<NoteIssue> {
-    check_task_output(project, produce, optional, since).issues
+    check_task_output(project, produce, optional, since, None).issues
 }
 
 /// Valida las salidas de una tarea (§14.2, RF-050).
@@ -375,11 +378,17 @@ pub fn validate_task_output(
 /// Carpetas (terminadas en `/`): al menos una nota modificada desde `since`,
 /// o, si no se tocó ninguna, que ya tenga notas y ninguna desactualizada.
 /// Las notas producidas dentro del vault se validan con [`validate_note`].
+///
+/// `evidence_target`: en tareas de un lote de seguimiento, el OID objetivo
+/// (`verified_commit_target` del frontmatter de la tarea). Cada nota destino
+/// debe registrar `verified_commit` igual al objetivo y `verification` (la
+/// evidencia: fuentes revisadas, pruebas o el motivo de «sin impacto»).
 pub fn check_task_output(
     project: &Project,
     produce: &[String],
     optional: &[String],
     since: Option<SystemTime>,
+    evidence_target: Option<&str>,
 ) -> OutputCheck {
     let mut out = OutputCheck::default();
     let knowledge = project.knowledge_dir();
@@ -474,36 +483,88 @@ pub fn check_task_output(
         }
 
         for note in produced {
-            if !note.starts_with(&knowledge) || note.extension().map(|e| e != "md").unwrap_or(true)
-            {
+            let rel = project.rel(&note);
+            let is_note = note.starts_with(&knowledge)
+                && note.extension().map(|e| e == "md").unwrap_or(false);
+            if !is_note {
+                // En un lote de seguimiento el destino tiene que ser una
+                // nota verificable dentro del vault.
+                if evidence_target.is_some() {
+                    out.error(
+                        OutputProblemKind::MissingEvidence,
+                        &rel,
+                        crate::t!("core.validate.note_not_verifiable"),
+                    );
+                }
                 continue;
             }
-            let rel = project.rel(&note);
             // Antes de validar: recortar los rangos que solo se pasan del
             // final del archivo (p. ej. `form.ejs:1-400` con 339 líneas).
-            if let Ok(repairs) = repair_note_evidence(&project.root, &note) {
-                for r in repairs {
-                    out.issues.push(r.as_issue());
-                    out.repairs.push(r);
+            // La verificación de un lote es de solo lectura: no repara.
+            if evidence_target.is_none() {
+                if let Ok(repairs) = repair_note_evidence(&project.root, &note) {
+                    for r in repairs {
+                        out.issues.push(r.as_issue());
+                        out.repairs.push(r);
+                    }
                 }
             }
-            if let Ok(text) = fs::read_to_string(&note) {
-                for issue in validate_note(Path::new(&rel), &text, &project.root) {
-                    if issue.severity == IssueSeverity::Error {
-                        out.problems.push(OutputProblem {
-                            kind: OutputProblemKind::Invalid,
-                            path: rel.clone(),
-                            detail: Some(issue.message.clone()),
-                        });
+            match fs::read_to_string(&note) {
+                Ok(text) => {
+                    for issue in validate_note(Path::new(&rel), &text, &project.root) {
+                        if issue.severity == IssueSeverity::Error {
+                            out.problems.push(OutputProblem {
+                                kind: OutputProblemKind::Invalid,
+                                path: rel.clone(),
+                                detail: Some(issue.message.clone()),
+                            });
+                        }
+                        out.issues.push(issue);
                     }
-                    out.issues.push(issue);
+                    if let Some(target) = evidence_target {
+                        if !tracking_evidence_ok(&text, target) {
+                            out.error(
+                                OutputProblemKind::MissingEvidence,
+                                &rel,
+                                crate::t!("core.validate.missing_evidence", target = target),
+                            );
+                        }
+                    }
                 }
+                Err(_) if evidence_target.is_some() => {
+                    out.error(
+                        OutputProblemKind::MissingEvidence,
+                        &rel,
+                        crate::t!("core.validate.note_not_verifiable"),
+                    );
+                }
+                Err(_) => {}
             }
         }
     }
     out.stale_in_dirs.sort();
     out.stale_in_dirs.dedup();
     out
+}
+
+/// ¿La nota registra la evidencia que exige el lote? `verified_commit`
+/// debe ser exactamente el OID objetivo y `verification` una cadena no
+/// vacía (las fuentes revisadas, las pruebas o el motivo de «sin impacto»).
+fn tracking_evidence_ok(text: &str, target: &str) -> bool {
+    let Some(fm) = crate::frontmatter::NoteFrontmatter::parse(text) else {
+        return false;
+    };
+    let commit_ok = fm
+        .get("verified_commit")
+        .and_then(|v| v.as_str())
+        .map(|s| s == target)
+        .unwrap_or(false);
+    let note_ok = fm
+        .get("verification")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    commit_ok && note_ok
 }
 
 /// Ruta relativa a `root` con `/` (o la ruta tal cual si está fuera).
@@ -679,7 +740,7 @@ mod tests {
         )
         .unwrap();
         let produce = vec!["knowledge/modules/src-views.md".to_string()];
-        let check = check_task_output(&p, &produce, &[], None);
+        let check = check_task_output(&p, &produce, &[], None, None);
         assert!(check.problems.is_empty(), "{:?}", check.issues);
         assert_eq!(check.repairs.len(), 2);
         assert_eq!(check.repairs[0].to, "src/views/form.ejs:1-339");
@@ -705,7 +766,7 @@ mod tests {
             "---\nid: mod-views\ntype: module\ntitle: Vistas\nsources:\n  - src/views/form.ejs:1-339\n  - src/views/error.ejs:14\n  - src/views/error.ejs:1-14\nstatus: draft\n---\n# Vistas\n"
         );
         // Idempotente.
-        assert!(check_task_output(&p, &produce, &[], None)
+        assert!(check_task_output(&p, &produce, &[], None, None)
             .repairs
             .is_empty());
         fs::remove_dir_all(&p.root).ok();
@@ -720,7 +781,7 @@ mod tests {
         let text = "---\nid: m\ntype: module\nsources:\n  - src/views/error.ejs:20-50\n  - src/no-existe.ejs:1-5\n  - src/vacio.txt:1-5\n  - ../fuera.rs:1-2\n---\n";
         fs::write(&note, text).unwrap();
         let produce = vec!["knowledge/modules/".to_string()];
-        let check = check_task_output(&p, &produce, &[], None);
+        let check = check_task_output(&p, &produce, &[], None, None);
         assert!(check.repairs.is_empty());
         assert_eq!(fs::read_to_string(&note).unwrap(), text);
         let errors: Vec<_> = check

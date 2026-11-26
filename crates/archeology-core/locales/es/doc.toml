@@ -29,6 +29,16 @@ memory_body = """
 tests_description = "Cómo compilar, ejecutar los tests y el linter de este proyecto."
 tests_intro = "Comandos detectados en los manifiestos del proyecto:"
 tests_advice = "Ejecuta primero el build, luego los tests. Si un test falla, cita el archivo y la línea del fallo en lugar de resumirlo."
+openspec_description = "Cómo documentar en el vault un cambio de OpenSpec ya implementado o archivado: notas del código, cumplimiento de la spec y decisiones."
+openspec_body = """
+Úsala al terminar de implementar un cambio de OpenSpec (`{openspec}/changes/<id>/`) o al archivarlo. OpenSpec guarda la intención; el vault documenta lo que hace el código.
+
+1. Lee el cambio: `proposal.md`, `design.md`, `tasks.md` y los deltas de `{openspec}/changes/<id>/specs/` (ADDED, MODIFIED, REMOVED). Si ya se archivó, está en `{openspec}/changes/archive/`.
+2. Por cada zona de código que tocó, ejecuta `adoc context <ruta>` y actualiza (o crea) su nota en `{know}/modules/` o `{know}/features/` con el comportamiento implementado. Cita el código en `sources` (`ruta:línea`), no la spec.
+3. Actualiza `{know}/specs/<capability>.md` (`type: spec-report`, plantilla `{know}/_templates/spec-report.md`): cada requisito añadido o modificado va en `requirements` como `{ id: <capability>/<slug-del-título>, status: implemented|partial|not-found|contradicted, evidence: [ruta:línea] }`; quita los eliminados. Un `partial`, `not-found` o `contradicted` lleva su nota en `{know}/findings/` (kind: spec-drift).
+4. Si `design.md` toma una decisión de arquitectura, regístrala en `{know}/memory/decisions.md` con su fuente.
+5. Ejecuta `adoc sync` y `adoc check`; cierra con `adoc task done <id>` las tareas que resolviste. Con seguimiento versionado (`archeology-doc.tracking/`), escribe solo en el `output_dir` de tu alcance y no apruebes el lote: lo aprueba el usuario.
+6. Nunca escribas en `{openspec}/specs/`: lo actualiza `openspec archive`."""
 
 [doc.memory]
 facts = "Hechos confirmados"
@@ -93,6 +103,10 @@ rules = """
 - Al terminar, agrega una entrada en {know}/memory/sessions/ (plantilla session.md).
 """
 
+# Instrucción de la sección `# Verificación` de una tarea de lote de
+# seguimiento: qué evidencia debe dejar la nota destino para poder aprobar.
+tracking_verify = "Registra en la nota destino `verified_commit: {target}` y `verification` con las fuentes revisadas y qué cambió, las pruebas hechas o el motivo de «sin impacto». Sin esa evidencia el lote no se aprueba."
+
 # Encabezados de sección del archivo de tarea. `produce` debe coincidir en
 # todos los idiomas (lo leen versiones anteriores).
 [doc.task.section]
@@ -101,6 +115,7 @@ read = "Lee"
 produce = "Produce"
 rules = "Reglas"
 answers = "Respuestas"
+verification = "Verificación"
 
 [doc.plan]
 overview_objective = "Redactar el overview del sistema: propósito, arquitectura de alto nivel, módulos principales y riesgos visibles, citando evidencia. Conserva la región `inventory` que genera `scan` y escribe fuera de ella. La documentación existente es una fuente a verificar, no una verdad (RF-006)."
@@ -109,6 +124,7 @@ modules_objective = "Documentar {target}: una nota por módulo con responsabilid
 module_single = "el módulo {label}"
 module_multiple = "los módulos {label}"
 sync_objective = "Actualizar la documentación de {target}: los archivos de `# Lee` son nuevos o cambiaron y ninguna nota los cita. Léelos, actualiza (o crea) la nota del módulo con lo que cambió —responsabilidad, interfaces, reglas de negocio y riesgos— y agrega cada archivo a `sources` con evidencia `ruta:línea`, para que `adoc sync` los vigile desde ahora. No reescribas lo que sigue vigente."
+tracking_objective = "Re-verificar `{dest}` frente al lote que termina en {target}: los archivos de `# Lee` cambiaron en ese rango. Actualiza la nota con lo que cambió (o deja constancia de «sin impacto») y registra la evidencia en el frontmatter según `# Verificación`."
 features_objective = "Identificar y documentar sus funcionalidades desde la perspectiva del usuario y del desarrollador (una nota por funcionalidad en features/; ninguna si el código no implementa funcionalidades)."
 tests_objective = "Mapear funcionalidades ↔ tests; listar escenarios cubiertos y faltantes (feliz, errores, bordes, permisos, concurrencia, datos inválidos) en un reporte por funcionalidad en tests/ (cada escenario cubierto con el test que lo cubre como `ruta:línea`)."
 contradictions_objective = "Buscar contradicciones: documentación existente vs código (kind: stale-doc o contradiction), comentarios vs implementación, reglas de negocio duplicadas e inconsistentes (kind: duplication), configuración en conflicto (kind: config). Una nota finding por hallazgo con evidencia ruta:línea en `sources`."

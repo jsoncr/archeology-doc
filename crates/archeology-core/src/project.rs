@@ -47,6 +47,29 @@ impl Project {
         Self::from_config(root, ArcheologyConfig::load(&cfg_path)?)
     }
 
+    /// Como [`Self::discover`], pero de solo lectura: la configuración con
+    /// el nombre anterior se lee donde está (sin renombrarla) y el estado
+    /// antiguo no se migra ni se registra.
+    pub fn discover_readonly(start: &Path) -> Result<Self> {
+        let start = crate::paths::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+        let mut dir: Option<&Path> = Some(start.as_path());
+        while let Some(d) = dir {
+            if let Some(cfg) = find_config_file(d) {
+                return Self::from_config_readonly(d, ArcheologyConfig::load(&cfg)?);
+            }
+            dir = d.parent();
+        }
+        Err(Error::ProjectNotFound)
+    }
+
+    /// Como [`Self::open`], pero de solo lectura (ver [`Self::discover_readonly`]).
+    pub fn open_readonly(root: &Path) -> Result<Self> {
+        let Some(cfg_path) = find_config_file(root) else {
+            return Err(Error::ProjectNotFound);
+        };
+        Self::from_config_readonly(root, ArcheologyConfig::load(&cfg_path)?)
+    }
+
     /// Construye el proyecto y migra el estado antiguo (`.arqueology-doc/`,
     /// `.archeology-doc/`).
     fn from_config(root: &Path, config: ArcheologyConfig) -> Result<Self> {
@@ -69,6 +92,28 @@ impl Project {
                 crate::t!("core.project.record_owner_failed", error = e)
             );
         }
+        Ok(Self {
+            root: root.to_path_buf(),
+            config,
+            workspace,
+        })
+    }
+
+    /// Como [`Self::from_config`], pero de solo lectura: no migra el estado
+    /// antiguo ni registra el propietario. Si el estado sigue en el
+    /// repositorio (`.arqueology-doc/`, `.archeology-doc/`), `workspace`
+    /// apunta ahí para leerlo donde está.
+    fn from_config_readonly(root: &Path, config: ArcheologyConfig) -> Result<Self> {
+        check_outputs_inside(root, &config)?;
+        let workspace = crate::paths::workspace_dir_readonly(&config)?;
+        let exists = std::fs::symlink_metadata(&workspace)
+            .map(|m| m.is_dir())
+            .unwrap_or(false);
+        let workspace = if exists {
+            workspace
+        } else {
+            crate::paths::legacy_state_dir(root).unwrap_or(workspace)
+        };
         Ok(Self {
             root: root.to_path_buf(),
             config,
@@ -176,6 +221,37 @@ impl Project {
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/"))
     }
+
+    /// `true` si `rel` (relativa a la raíz) está dentro de un proyecto
+    /// anidado: un subdirectorio con su propio `archeology-doc.toml`. Ese
+    /// proyecto se documenta por su cuenta; este no lo escanea ni lo revisa.
+    pub fn in_nested_project(&self, rel: &str) -> bool {
+        let mut dir = Path::new(rel).parent();
+        while let Some(d) = dir.filter(|d| !d.as_os_str().is_empty()) {
+            if is_project_dir(&self.root.join(d)) {
+                return true;
+            }
+            dir = d.parent();
+        }
+        false
+    }
+}
+
+/// `true` si `dir` es la raíz de un proyecto (`archeology-doc.toml` o el
+/// nombre anterior).
+pub fn is_project_dir(dir: &Path) -> bool {
+    find_config_file(dir).is_some()
+}
+
+/// `archeology-doc.toml` en `dir`, o `arqueology-doc.toml` si solo existe
+/// el nombre anterior (sin renombrarlo: lo usan las rutas de solo lectura).
+fn find_config_file(dir: &Path) -> Option<PathBuf> {
+    let current = dir.join(CONFIG_FILE);
+    if current.is_file() {
+        return Some(current);
+    }
+    let legacy = dir.join(crate::config::LEGACY_CONFIG_FILE);
+    legacy.is_file().then_some(legacy)
 }
 
 /// `arqueology-doc.toml` (nombre anterior del proyecto) → `archeology-doc.toml`.

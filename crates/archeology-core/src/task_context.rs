@@ -197,6 +197,9 @@ pub fn feedback_items(lang: Lang, problems: &[OutputProblem]) -> Vec<String> {
                 OutputProblemKind::StaleNotReverified => tl!(lang, "doc.task.feedback.stale"),
                 OutputProblemKind::StillStale => tl!(lang, "doc.task.feedback.still_stale"),
                 OutputProblemKind::Template => tl!(lang, "doc.task.feedback.template"),
+                OutputProblemKind::MissingEvidence => {
+                    tl!(lang, "doc.task.feedback.missing_evidence")
+                }
                 OutputProblemKind::Invalid => p.detail.clone().unwrap_or_default(),
             };
             one_line(&format!("`{}`: {what}", p.path))
@@ -303,6 +306,7 @@ pub fn summarize(lang: Lang, problems: &[OutputProblem], stale_in_dirs: &[String
         (OutputProblemKind::Missing, "missing"),
         (OutputProblemKind::Template, "template"),
         (OutputProblemKind::NoNotes, "no_notes"),
+        (OutputProblemKind::MissingEvidence, "evidence"),
         (OutputProblemKind::Invalid, "invalid"),
     ];
     let mut out = Vec::new();

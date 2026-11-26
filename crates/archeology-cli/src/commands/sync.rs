@@ -17,6 +17,7 @@
 //!   diff que ninguna nota cita.
 
 use anyhow::Result;
+use archeology_core::context::{self, AgentsMdState};
 use archeology_core::index::{self, MarkResult};
 use archeology_core::planner;
 use archeology_core::state::State;
@@ -33,16 +34,28 @@ use crate::ui;
 pub struct SyncArgs {
     /// Comparar contra una ref git en vez de los hashes guardados.
     #[arg(long)]
-    since: Option<String>,
+    pub(crate) since: Option<String>,
     /// Mostrar qué cambiaría sin modificar notas, tareas ni estado.
     #[arg(long)]
-    dry_run: bool,
+    pub(crate) dry_run: bool,
     /// Formato de salida.
     #[arg(long, default_value = "text", value_parser = ["text", "json"])]
-    format: String,
+    pub(crate) format: String,
     /// No crear tareas de actualización para el código que ninguna nota cita.
     #[arg(long)]
-    no_tasks: bool,
+    pub(crate) no_tasks: bool,
+    /// Aprobar el lote de seguimiento activo tras revalidar tareas y evidencia
+    /// (solo con un manifiesto propio en `archeology-doc.tracking/`).
+    #[arg(long)]
+    pub(crate) approve: bool,
+    /// Descartar el lote de seguimiento activo (tareas sin cerrar) sin tocar
+    /// el manifiesto ni las notas.
+    #[arg(long)]
+    pub(crate) discard: bool,
+    /// Alcance de seguimiento con el que trabajar (obligatorio si el
+    /// proyecto se divide en componentes).
+    #[arg(long)]
+    pub(crate) scope: Option<String>,
 }
 
 /// Resultado de `sync` (contrato JSON estable).
@@ -63,6 +76,12 @@ struct SyncReport {
     /// Tareas de actualización (`UPD-…`) creadas o ampliadas para el código
     /// que ninguna nota cita: solo esos archivos, sin rehacer el plan.
     update_tasks: Vec<String>,
+    /// Región `context` de AGENTS.md: `up_to_date`, `would_update`
+    /// (vista previa) o `updated`.
+    agents_md: &'static str,
+    /// Piezas del contexto para agentes que faltaban (adaptadores, skills) y
+    /// se crearon o, en la vista previa, se crearían.
+    context_completed: Vec<String>,
     next_step: Option<NextStep>,
 }
 
@@ -112,7 +131,123 @@ const MAX_NOTES_PER_FILE: usize = 3;
 /// Ancho de la columna de etiquetas.
 const LABEL_WIDTH: usize = 20;
 
+/// Contexto para agentes que `sync` mantiene en proyectos de versiones
+/// anteriores (lo comparten el flujo por hashes y el de seguimiento).
+pub(crate) struct AgentContext {
+    /// AGENTS.md: `up_to_date`, `would_update` (vista previa) o `updated`.
+    pub(crate) agents_md: &'static str,
+    /// Piezas que faltaban y se crearon (o se crearían): adaptadores y skills.
+    pub(crate) completed: Vec<String>,
+}
+
+/// Refresca la región `context` de AGENTS.md y completa lo que falte: la
+/// región `project` (con inventario), los adaptadores configurados y las
+/// skills. Lo existente lo regenera `scan`. Una región dañada o un symlink
+/// en AGENTS.md abortan antes de cualquier otra escritura.
+pub(crate) fn refresh_agent_context(project: &Project, dry_run: bool) -> Result<AgentContext> {
+    let inv: Option<archeology_core::model::Inventory> =
+        fs::read_to_string(project.inventory_file())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok());
+    let project_region = match &inv {
+        Some(inv) if context::agents_md_lacks_region(project, "project")? => Some(inv),
+        _ => None,
+    };
+    let agents_md = if dry_run {
+        match context::agents_md_state(project, project_region)? {
+            AgentsMdState::UpToDate => "up_to_date",
+            _ => "would_update",
+        }
+    } else if context::write_agents_md(project, project_region)? {
+        "updated"
+    } else {
+        "up_to_date"
+    };
+    let fill = if dry_run {
+        context::Fill::MissingPreview
+    } else {
+        context::Fill::Missing
+    };
+    let mut completed = context::fill_adapters(project, fill)?;
+    if let Some(inv) = &inv {
+        completed.extend(context::fill_skills(project, inv, fill)?);
+    }
+    Ok(AgentContext {
+        agents_md,
+        completed,
+    })
+}
+
+/// Filas de texto del contexto para agentes; vacío si no cambió nada.
+pub(crate) fn render_agent_context(
+    agents_md: &str,
+    completed: &[String],
+    dry_run: bool,
+    label_width: usize,
+) -> String {
+    let mut out = String::new();
+    let mut row = |label: String, value: String| {
+        out.push_str(&format!(
+            "{} {value}\n",
+            ui::bold(&ui::pad(&label, label_width))
+        ));
+    };
+    if agents_md != "up_to_date" {
+        row(
+            t!("cli.sync.label.agents_md"),
+            if agents_md == "updated" {
+                t!("cli.sync.agents_md_updated")
+            } else {
+                t!("cli.sync.agents_md_would_update")
+            },
+        );
+    }
+    if !completed.is_empty() {
+        let files = completed.join(", ");
+        row(
+            t!("cli.sync.label.agent_context"),
+            if dry_run {
+                t!("cli.sync.context_would_complete", files = files)
+            } else {
+                t!("cli.sync.context_completed", files = files)
+            },
+        );
+    }
+    out
+}
+
 pub fn run(project: &Project, args: SyncArgs) -> Result<()> {
+    // Seguimiento versionado: con manifiestos propios en
+    // `archeology-doc.tracking/` el flujo es por lotes (otro módulo); un
+    // manifiesto dañado aborta antes de tocar nada. Sin manifiesto,
+    // `--approve` y `--scope` no aplican y `--discard` solo libera un lote
+    // huérfano.
+    let manifests = archeology_core::tracking::load(project)?;
+    if !manifests.is_empty() || args.discard {
+        return super::sync_tracking::run(project, args, manifests);
+    }
+    for (flag, used) in [
+        ("--approve", args.approve),
+        ("--scope", args.scope.is_some()),
+    ] {
+        if used {
+            anyhow::bail!(t!(
+                "cli.sync.tracking.no_manifest",
+                flag = flag,
+                dir = archeology_core::tracking::TRACKING_DIR
+            ));
+        }
+    }
+    // Manifiesto borrado con lote activo: no se mezcla con el flujo por
+    // hashes (el lote sigue siendo el modelo de cobertura declarado).
+    let state = State::load(&project.state_file())?;
+    if let Some((scope, _)) = state.tracking.iter().find(|(_, e)| e.batch.is_some()) {
+        anyhow::bail!(t!(
+            "cli.sync.tracking.manifest_removed",
+            file = archeology_core::tracking::manifest_rel(scope)
+        ));
+    }
+
     let pb = crate::ui::spinner(t!("cli.sync.comparing"));
     let mut state = State::load(&project.state_file())?;
     // El índice se reconstruye desde las notas (fuente de verdad).
@@ -182,6 +317,14 @@ pub fn run(project: &Project, args: SyncArgs) -> Result<()> {
         .collect();
 
     pb.finish_and_clear();
+
+    // Contexto para agentes: `sync` refresca la región `context` de
+    // AGENTS.md (protocolo), con o sin inventario ni cambios fuente, y solo
+    // completa lo que falte (región `project`, adaptadores, skills); lo
+    // existente lo regenera `scan`. Una región dañada o un symlink abortan
+    // antes de tocar notas ni estado.
+    let ctx = refresh_agent_context(project, args.dry_run)?;
+
     let affected = state.affected_notes(&changed_paths);
 
     // Marcar notas stale respetando `locked` (RF-121, RF-123).
@@ -267,6 +410,8 @@ pub fn run(project: &Project, args: SyncArgs) -> Result<()> {
         locked_notes: locked,
         reopened_tasks: reopened,
         update_tasks,
+        agents_md: ctx.agents_md,
+        context_completed: ctx.completed,
         next_step: None,
     };
     let report = SyncReport {
@@ -445,7 +590,8 @@ fn changed_since_scan(
 }
 
 /// Salida de archeology-doc (no es código del proyecto): vault, docs,
-/// archivos de contexto y configuración.
+/// archivos de contexto y configuración; y los proyectos anidados, que se
+/// documentan por su cuenta.
 fn is_generated(project: &Project, path: &str) -> bool {
     let knowledge = format!("{}/", project.config.paths.knowledge.trim_end_matches('/'));
     let docs = format!("{}/", project.config.paths.docs.trim_end_matches('/'));
@@ -464,6 +610,7 @@ fn is_generated(project: &Project, path: &str) -> bool {
             .iter()
             .any(|d| path.starts_with(&format!("{d}/")))
         || FILES.contains(&path)
+        || project.in_nested_project(path)
 }
 
 /// ¿Archivo de código? (los de configuración, datos o Markdown no generan
@@ -675,6 +822,14 @@ fn render(project: &Project, r: &SyncReport) -> String {
             ),
         );
     }
+
+    // Contexto para agentes: solo se menciona cuando cambia algo (o cambiaría).
+    out.push_str(&render_agent_context(
+        r.agents_md,
+        &r.context_completed,
+        r.dry_run,
+        LABEL_WIDTH,
+    ));
 
     // Cambios en fuentes documentadas.
     if !r.changed.is_empty() {

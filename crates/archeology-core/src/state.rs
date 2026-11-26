@@ -45,6 +45,50 @@ pub struct State {
     /// las notas (`adoc context` avisa si cambió código desde entonces).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub knowledge_commit: Option<String>,
+    /// Alcances de seguimiento de este espacio de trabajo, por `scope`: el
+    /// checkout que los activó y su lote activo. Uno por proyecto, o uno por
+    /// componente si el proyecto los divide (`paths`). Vacío sin manifiesto.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tracking: BTreeMap<String, TrackingScope>,
+}
+
+/// Alcance de seguimiento registrado en el espacio de trabajo.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackingScope {
+    /// `[project].id` del checkout que activó el seguimiento.
+    pub project_id: String,
+    /// Raíz del checkout que lo activó: si otro clon comparte este espacio de
+    /// trabajo con el mismo `project.id`, el seguimiento se rechaza antes de
+    /// mutar nada (su lote no es de este checkout).
+    pub root: String,
+    /// Lote activo: se persiste antes de materializar las tareas para que una
+    /// interrupción pueda recrear solo lo que falta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<TrackingBatch>,
+}
+
+/// Lote de seguimiento activo: revisión por lotes entre la base del
+/// manifiesto y el objetivo capturado al crearlo.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackingBatch {
+    /// Manifiesto tal como estaba al crear el lote: al aprobar se comparan
+    /// todos sus campos con el manifiesto actual antes de escribirlo.
+    pub manifest: crate::tracking::TrackingManifest,
+    /// OID objetivo del lote (`HEAD` capturado al crearlo; no se reevalúa).
+    pub target: String,
+    /// Tareas del lote, deterministas y agrupadas por nota destino.
+    pub tasks: Vec<TrackingTask>,
+}
+
+/// Una tarea del lote: un destino (nota) dentro del subárbol del alcance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackingTask {
+    /// `UPD-<scope>-<hash8>` con hash determinista de objetivo + destino.
+    pub task_id: String,
+    /// Nota destino (`# Produce`) dentro de `output_dir`.
+    pub produce: String,
+    /// Fuentes del lote que la tarea debe revisar (`# Leer`).
+    pub read: Vec<String>,
 }
 
 impl Default for State {
@@ -61,6 +105,7 @@ impl Default for State {
             project_id: None,
             project_root: None,
             knowledge_commit: None,
+            tracking: BTreeMap::new(),
         }
     }
 }

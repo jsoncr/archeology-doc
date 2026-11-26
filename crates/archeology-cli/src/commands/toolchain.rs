@@ -306,14 +306,31 @@ pub fn run_vitepress(project: &Project, sub: &str, yes: bool) -> Result<()> {
 
 /// Igual que [`run_vitepress`], con argumentos extra (p. ej. `--open`, `--port`).
 pub fn run_vitepress_with(project: &Project, sub: &str, extra: &[String], yes: bool) -> Result<()> {
+    run_vitepress_in(project, &project.docs_dir(), sub, extra, yes)
+}
+
+/// Igual que [`run_vitepress_with`] sobre otra carpeta de sitio: el de un
+/// alcance (`site --scope`), en el espacio de trabajo. Su configuración es
+/// la de `docs/` copiada: la aprobación del proyecto la cubre.
+pub fn run_vitepress_in(
+    project: &Project,
+    docs: &Path,
+    sub: &str,
+    extra: &[String],
+    yes: bool,
+) -> Result<()> {
     let vp =
         find_vitepress(Some(project)).with_context(|| t!("cli.toolchain.vitepress_unavailable"))?;
     ensure_site_trusted(project, &vp, yes)?;
     if let Some(deps) = &vp.deps_dir {
-        link_docs_modules(project, deps)?;
+        if docs == project.docs_dir() {
+            link_docs_modules(project, deps)?;
+        } else {
+            // Fuera del repositorio: sin `.gitignore` que mantener.
+            link_modules(docs, deps)?;
+        }
     }
     tracing::info!(source = vp.source.as_str(), "usando vitepress");
-    let docs = project.docs_dir();
     let status = Command::new("node")
         .arg(vp.bin())
         .args([sub, &docs.display().to_string()])
@@ -375,7 +392,13 @@ pub fn ensure_site_trusted(project: &Project, vp: &Vitepress, yes: bool) -> Resu
 
 /// Enlaza `docs/node_modules` a las dependencias de VitePress y lo excluye de git.
 fn link_docs_modules(project: &Project, deps: &Path) -> Result<()> {
-    let link = project.docs_dir().join("node_modules");
+    link_modules(&project.docs_dir(), deps)?;
+    ensure_gitignored(project)
+}
+
+/// Enlaza `<dir>/node_modules` a las dependencias de VitePress.
+fn link_modules(dir: &Path, deps: &Path) -> Result<()> {
+    let link = dir.join("node_modules");
     if let Ok(meta) = fs::symlink_metadata(&link) {
         if !meta.file_type().is_symlink() {
             anyhow::bail!(t!(
@@ -384,7 +407,7 @@ fn link_docs_modules(project: &Project, deps: &Path) -> Result<()> {
             ));
         }
         if fs::read_link(&link).ok().as_deref() == Some(deps) {
-            return ensure_gitignored(project);
+            return Ok(());
         }
         remove_link(&link)?;
     }
@@ -395,7 +418,7 @@ fn link_docs_modules(project: &Project, deps: &Path) -> Result<()> {
             target = deps.display()
         )
     })?;
-    ensure_gitignored(project)
+    Ok(())
 }
 
 fn ensure_gitignored(project: &Project) -> Result<()> {

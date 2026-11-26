@@ -478,8 +478,11 @@ pub fn user_config_path() -> Result<PathBuf> {
 }
 
 /// `language` tal como está en las preferencias (sin validar).
+///
+/// Solo lectura: si la configuración sigue en la ubicación con el nombre
+/// anterior, se lee donde está (una lectura no debe migrar el directorio).
 pub fn read_user_language() -> Result<Option<String>> {
-    let path = user_config_path()?;
+    let path = crate::paths::config_dir_readonly()?.join(USER_CONFIG_FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),

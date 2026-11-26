@@ -55,24 +55,52 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
     }
 }
 
-/// Directorio de configuración global: `~/.archeology-doc`.
-pub fn config_dir() -> Result<PathBuf> {
+/// `(home, dir)` resueltos, sin migrar nada. Con la variable de entorno no
+/// hay `home` que devolver: se repite `dir` (la migración no aplica).
+fn config_dir_resolved() -> Result<(PathBuf, PathBuf)> {
     let env = std::env::var_os(CONFIG_DIR_ENV).or_else(|| std::env::var_os(LEGACY_CONFIG_DIR_ENV));
     if let Some(dir) = env {
         let dir = PathBuf::from(dir);
         // Siempre absoluta: las rutas se comparten con otras herramientas.
-        return Ok(if dir.is_absolute() {
+        let dir = if dir.is_absolute() {
             dir
         } else {
             std::env::current_dir()?.join(dir)
-        });
+        };
+        return Ok((dir.clone(), dir));
     }
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .ok_or_else(|| Error::InvalidConfig(t!("core.paths.no_home", var = CONFIG_DIR_ENV)))?;
     let home = PathBuf::from(home);
     let dir = home.join(CONFIG_DIR_NAME);
-    migrate_renamed_config_dir(&home.join(LEGACY_CONFIG_DIR_NAME), &dir);
+    Ok((home, dir))
+}
+
+/// Directorio de configuración global: `~/.archeology-doc`.
+pub fn config_dir() -> Result<PathBuf> {
+    let (home, dir) = config_dir_resolved()?;
+    if home != dir {
+        migrate_renamed_config_dir(&home.join(LEGACY_CONFIG_DIR_NAME), &dir);
+    }
+    Ok(dir)
+}
+
+/// Como [`config_dir`], pero de solo lectura: no migra ni crea nada y, si
+/// solo existe la ubicación con el nombre anterior (`~/.arqueology-doc`),
+/// devuelve esa ruta para leerla donde está. Lo usan las vistas previas de
+/// solo lectura (`sync --dry-run`).
+pub fn config_dir_readonly() -> Result<PathBuf> {
+    let (home, dir) = config_dir_resolved()?;
+    if home != dir && !dir.exists() {
+        let legacy = home.join(LEGACY_CONFIG_DIR_NAME);
+        if fs::symlink_metadata(&legacy)
+            .map(|m| m.file_type().is_dir())
+            .unwrap_or(false)
+        {
+            return Ok(legacy);
+        }
+    }
     Ok(dir)
 }
 
@@ -111,6 +139,11 @@ pub fn projects_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("projects"))
 }
 
+/// Como [`projects_dir`], pero de solo lectura (ver [`config_dir_readonly`]).
+pub fn projects_dir_readonly() -> Result<PathBuf> {
+    Ok(config_dir_readonly()?.join("projects"))
+}
+
 /// Espacio de trabajo de un proyecto.
 ///
 /// Los nuevos se crean como `projects/<nombre>-<id>/` (ID completo). Se
@@ -119,9 +152,17 @@ pub fn projects_dir() -> Result<PathBuf> {
 /// `<nombre>-<id8>/` cuyo `state.json` corresponde a este ID (ver
 /// [`find_workspace_by_id`]). La elección es determinista.
 pub fn workspace_dir(config: &ArcheologyConfig) -> Result<PathBuf> {
-    let base = projects_dir()?;
+    workspace_dir_in(&projects_dir()?, config)
+}
+
+/// Como [`workspace_dir`], pero de solo lectura (ver [`config_dir_readonly`]).
+pub fn workspace_dir_readonly(config: &ArcheologyConfig) -> Result<PathBuf> {
+    workspace_dir_in(&projects_dir_readonly()?, config)
+}
+
+fn workspace_dir_in(base: &Path, config: &ArcheologyConfig) -> Result<PathBuf> {
     let id = &config.project.id;
-    if let Some(found) = find_workspace_in(&base, id, true) {
+    if let Some(found) = find_workspace_in(base, id, true) {
         return Ok(found);
     }
     let slug = slug(&config.project.name);
@@ -285,6 +326,21 @@ const LEGACY_ENTRIES: &[&str] = &[
     "report.html",
     "generated-docs",
 ];
+
+/// Primer directorio de estado antiguo del proyecto que existe de verdad
+/// (directorio real, sin seguir symlinks), en el orden de
+/// [`crate::config::LEGACY_STATE_DIRS`]. Solo lectura: la resolución sin
+/// migración (`sync --dry-run`) lee el estado donde está.
+pub fn legacy_state_dir(root: &Path) -> Option<PathBuf> {
+    crate::config::LEGACY_STATE_DIRS
+        .iter()
+        .map(|d| root.join(d))
+        .find(|p| {
+            fs::symlink_metadata(p)
+                .map(|m| m.file_type().is_dir())
+                .unwrap_or(false)
+        })
+}
 
 /// Mueve el estado antiguo del proyecto (`<proyecto>/.arqueology-doc/` o
 /// `<proyecto>/.archeology-doc/`, ver [`crate::config::LEGACY_STATE_DIRS`])

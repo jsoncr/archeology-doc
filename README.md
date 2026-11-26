@@ -232,9 +232,9 @@ las tareas `done` nunca se tocan.
 | `task run <id>` | Ejecuta una sola tarea (`--interactive` abre la sesión del agente; `--agent`, `--model`) |
 | `review` | Progreso, hallazgos, funcionalidades sin tests, cumplimiento de specs y resumen del grafo (`--severity`, `--format text\|json\|markdown`) |
 | `check` | Lista de comprobación (✓ / ! / ✗ / –) de lo hecho y lo que falta, con cómo arreglarlo: configuración, inventario, tareas, overview, frontmatter, evidencias (archivo y líneas), wikilinks (con `archivo:línea`), duplicados, notas stale, AGENTS.md, sitio y OpenSpec. Código de salida para CI: falla con errores de validación (o advertencias con `--strict`) (`--strict`, `--format text\|json`, `--site`) |
-| `sync` | Muestra qué fuentes documentadas cambiaron (M/A/D y notas afectadas), marca `stale` esas notas y reabre sus tareas; lista también los cambios que ninguna nota cubre desde el último `scan` (`--since <ref>`, `--dry-run`, `--format text\|json`) |
+| `sync` | Muestra qué fuentes documentadas cambiaron (M/A/D y notas afectadas), marca `stale` esas notas y reabre sus tareas; lista también los cambios que ninguna nota cubre desde el último `scan`. Mantiene al día la región de contexto de AGENTS.md y crea lo que falte en proyectos de versiones anteriores (región `project`, adaptadores, skills) sin regenerar lo existente (`--since <ref>`, `--dry-run`, `--format text\|json`, `--approve`/`--discard`/`--scope` con seguimiento versionado) |
 | `site setup` | Instala VitePress en el directorio de configuración, compartido por todos los proyectos (`--version`) |
-| `site sync/dev/build` | Copia vault y specs a `docs/`, genera sidebar y `llms.txt`; `dev`/`build` delegan en VitePress |
+| `site sync/dev/build` | Copia vault y specs a `docs/`, genera sidebar y `llms.txt`; `dev`/`build` delegan en VitePress (`--scope <cliente>`: sitio separado del cliente; `build --out <carpeta>`) |
 | `status` | Resumen del proyecto en una pantalla: tipo, lenguajes, tamaño, git, estructura generada, progreso, tareas pendientes, preguntas, hallazgos, agente y el siguiente paso. `--format json`: estado completo (usado por la extensión) |
 | `preview` | Sitio con dashboard en el navegador; sin VitePress, el reporte HTML (`--port`, `--no-open`) |
 | `report` | Reporte HTML único o Markdown (`--format`, `--out`, `--no-open`) |
@@ -264,6 +264,112 @@ Opción global: `--project <nombre|id>` en todos los comandos.
 3. Cada corrida deja `runs/<fecha>-<id>/run.log` y un log por tarea; en repos git avisa si el agente
    modificó archivos fuera de las rutas permitidas.
 4. `sync` vuelve `stale` las notas cuyas fuentes cambiaron (salvo `locked: true`) y reabre sus tareas.
+
+### Seguimiento versionado por lotes (opcional)
+
+Con un manifiesto versionado en `archeology-doc.tracking/<alcance>.toml`, `adoc sync` deja
+de marcar notas `stale` por hashes y trabaja con **lotes verificables** entre
+`documented_commit` (la base) y `HEAD` (el objetivo). Hay un archivo por alcance; activos
+en un checkout son los que tienen su `project_id`:
+
+```toml
+# archeology-doc.tracking/core.toml
+scope = "core"                # igual al nombre del archivo
+project_id = "<project.id>"   # el de archeology-doc.toml de este checkout
+documented_commit = "<oid>"   # último commit ya documentado (OID completo, 40/64 hex)
+output_dir = "knowledge"      # subárbol del vault que documenta este alcance
+```
+
+**Backend y frontend en el mismo repositorio.** Según el proyecto:
+
+- *Una sola aprobación:* un único alcance (`core.toml`, como arriba) para todo el
+  repositorio. Las notas del frontend citan el contrato del backend (OpenAPI, rutas, DTOs),
+  así un cambio de API también las revisa.
+- *Cada equipo aprueba lo suyo:* un alcance por componente, con sus `paths` (sin solaparse)
+  y su `output_dir`. Cada uno tiene su lote: `adoc sync --scope backend`,
+  `adoc sync --scope frontend --approve`. Un componente revisa sus `paths` **y** lo que
+  citan sus notas (el cambio del contrato del backend llega al frontend que lo cita); lo
+  que no es de ningún alcance (p. ej. `deploy.sh`) se informa como «fuera de todo alcance».
+
+```toml
+# archeology-doc.tracking/backend.toml       # ídem frontend.toml con paths = ["frontend/"]
+scope = "backend"
+project_id = "<project.id>"
+documented_commit = "<oid>"
+output_dir = "knowledge/backend"
+paths = ["backend/", "shared/"]
+```
+
+**Clientes con configuración propia en la misma rama** (p. ej. `config/clients/<cliente>/`):
+un alcance principal sin `paths` cubre todo lo demás y cada cliente es un componente con su
+carpeta de configuración y su subárbol dentro del vault:
+
+```toml
+# archeology-doc.tracking/core.toml: sin `paths` (todo lo que no es de un cliente)
+# archeology-doc.tracking/client-a.toml
+scope = "client-a"
+project_id = "<project.id>"
+documented_commit = "<oid>"
+output_dir = "knowledge/clients/client-a"
+paths = ["config/clients/client-a/"]
+```
+
+El principal no toca las notas de los clientes; cada cliente revisa su configuración y lo
+que citan sus notas. Una nota común que solo aplica a algunos clientes lo declara en su
+frontmatter: `applies_to: [client-a, client-b]` (sin el campo, aplica a todos).
+
+**Sitio por cliente:** `adoc site sync --scope client-a` (también `site dev|build --scope`,
+y `site build --out <carpeta>`) genera un sitio separado, fuera del repositorio, con las
+notas comunes, las de su subárbol y las que lo nombran en `applies_to`. Nunca incluye las
+de otro cliente ni el dashboard (estado, hallazgos, grafo), que resumen todo el proyecto.
+
+Un subdirectorio con su propio `archeology-doc.toml` es un **proyecto anidado**: se
+documenta por su cuenta y el de la raíz no lo escanea ni lo incluye en sus lotes.
+
+Una **variante** (p. ej. la rama de un cliente) tiene su propio `project.id`, su propio
+subárbol y su propio archivo. Alta, en el checkout de la variante (nunca en el del core):
+
+```sh
+git switch -c client-a            # o un git worktree aparte
+adoc init --new-id                # id propio: estado, inventario y tareas aislados
+git commit -am "id de la variante"
+```
+
+```toml
+# archeology-doc.tracking/client-a.toml
+scope = "client-a"
+project_id = "<project.id de la variante>"
+documented_commit = "<oid desde el que se documenta la variante>"
+output_dir = "knowledge/client-a" # nunca la raíz del vault
+variant_of = "core"               # su base: documented_commit de core.toml
+# core_commit = "<oid>"           # opcional: base explícita en lugar de la de variant_of
+```
+
+Con componentes, cada uno tiene su variante (`client-a-backend.toml` con
+`variant_of = "backend"` y los mismos `paths`).
+
+- **Merge del core sin conflictos:** el core solo escribe sus manifiestos y la variante solo
+  los suyos; la variante recibe los del core con cada merge.
+- **La variante documenta solo su diferencia:** un archivo del lote que no difiere de la
+  base del core (el `documented_commit` del manifiesto de `variant_of`, o `core_commit`) es
+  heredado y lo documenta el core; `sync` solo informa cuántos hay. Conviene hacer el merge
+  después de aprobar el lote del core: así lo recién documentado no aparece como diferencia.
+- Cada `sync` crea un lote de tareas `UPD-<scope>-<hash>`, **una por nota destino** dentro
+  de `output_dir` (la nota que ya cita la fuente, o `modules/<módulo>.md`), y lo persiste
+  antes de escribir los archivos, así se reanuda solo lo que falte.
+- La evidencia es obligatoria: la nota destino registra `verified_commit: <oid>` y
+  `verification` (fuentes revisadas, pruebas o el motivo de «sin impacto»).
+- `sync --approve` revalida todo —tareas cerradas, evidencia y fuentes intactas frente al
+  objetivo— y solo entonces avanza `documented_commit` preservando formato y comentarios.
+  Como `task done`, bloquean los errores de validación; los avisos se muestran. Una
+  diferencia solo de fin de línea (CRLF/LF) no cuenta como cambio; los symlinks se comparan
+  por su destino y los submódulos por su commit.
+- `sync --discard` descarta un lote que ya no se puede aprobar (una fuente cambió después,
+  el historial se reescribió, el manifiesto se borró o se editó): elimina sus tareas sin
+  cerrar y no toca el manifiesto ni las notas; el siguiente `sync` crea un lote nuevo.
+- Bloqueos (secretos en el rango, notas `locked: true` afectadas) se informan sin exponer
+  rutas sensibles y sin declarar cobertura. Con seguimiento, `--since` y `--no-tasks` no
+  aplican y `--approve --dry-run` se rechaza.
 
 ## Tamaño del proyecto
 

@@ -6,6 +6,8 @@
 stale_not_reverified = "stale note not re-verified: fix it or confirm it is still correct (set `updated: <date>` and remove `status: stale`)"
 still_stale = "the note was edited but still has `status: stale`: change it to `status: draft` once verified"
 still_template = "the note is still the template: fill it in with content and `sources`"
+missing_evidence = "missing `verified_commit: {target}` or `verification` evidence in the frontmatter"
+note_not_verifiable = "the destination note is not a readable markdown inside the vault: it cannot be verified"
 
 [core.task_output]
 more = "+{count} more"
@@ -21,6 +23,8 @@ no_notes = "no new or updated note in {count} folders: {files}"
 no_notes_one = "no new or updated note in {files}"
 invalid = "{count} notes fail validation: {files}"
 invalid_one = "1 note fails validation: {files}"
+evidence = "{count} notes without verification evidence (verified_commit/verification): {files}"
+evidence_one = "1 note without verification evidence (verified_commit/verification): {files}"
 stale_in_dirs = " ({count} stale, not re-verified: {files})"
 fix_stale = "re-verify the notes (`updated: <date>` and remove `status: stale`) and retry with `adoc inspect --resume`, or edit them and run `adoc task done {id}`"
 fix_output = "check the task with `adoc task show {id}` and retry with `adoc inspect --resume`"
@@ -45,6 +49,7 @@ no_notes = "no new or updated note in this folder"
 stale = "stale and not re-verified: fix it or confirm it is still correct (`updated: <date>` and `status: draft`)"
 still_stale = "edited but still has `status: stale`: change it to `status: draft`"
 template = "still the template: fill it in with content and `sources`"
+missing_evidence = "no batch evidence: add `verified_commit` and `verification` (what you reviewed, tests, or the reason for “no impact”)"
 
 [cli.inspect.out]
 tasks_to_run = "{count} tasks to run"

@@ -20,6 +20,7 @@
 //! - [`planner`]: división del proyecto en tareas acotadas.
 //! - [`validate`]: validaciones del comando `check`.
 //! - [`task_context`]: re-verificación y retroalimentación en los archivos de tarea.
+//! - [`tracking`]: manifiesto de seguimiento versionado (`archeology-doc.tracking/<scope>.toml`).
 //! - [`trust`]: aprobación de los adaptadores definidos en el repositorio.
 //! - [`zone`]: contexto documentado de una zona del código (`adoc context`).
 
@@ -42,6 +43,7 @@ pub mod site;
 pub mod state;
 pub mod task_context;
 pub mod templates;
+pub mod tracking;
 pub mod trust;
 pub mod validate;
 pub mod zone;

@@ -31,6 +31,7 @@ pub mod specs;
 pub mod status;
 pub mod status_view;
 pub mod sync;
+mod sync_tracking;
 pub mod task;
 pub mod toolchain;
 pub mod uninstall;
@@ -47,6 +48,20 @@ pub fn resolve_project(project_arg: &Option<String>) -> Result<Project> {
         return Ok(Project::open(&PathBuf::from(&entry.path))?);
     }
     Ok(Project::discover(&std::env::current_dir()?)?)
+}
+
+/// Resolución de solo lectura (vistas previas como `sync --dry-run`): la
+/// configuración y el estado con nombres antiguos se leen donde están, sin
+/// migrarlos ni registrarlos, y no se crea nada en el disco.
+pub fn resolve_project_readonly(project_arg: &Option<String>) -> Result<Project> {
+    if let Some(name_or_id) = project_arg {
+        let registry = archeology_registry::Registry::load_readonly()?;
+        let entry = registry
+            .resolve(name_or_id)?
+            .with_context(|| t!("cli.commands.project_not_in_registry", name = name_or_id))?;
+        return Ok(Project::open_readonly(&PathBuf::from(&entry.path))?);
+    }
+    Ok(Project::discover_readonly(&std::env::current_dir()?)?)
 }
 
 /// Registra actividad del proyecto en el registro global (tolerante a fallos).
@@ -110,6 +125,19 @@ pub fn run(command: super::Commands, project_arg: Option<String>) -> Result<()> 
             Ok(())
         }
         Sync(args) => {
+            // Preflight de seguimiento en solo lectura: manifiesto inválido,
+            // lote huérfano (manifiesto borrado) o alcance de otro checkout
+            // abortan antes de que la resolución mutable anote registro,
+            // propietario y candado — o migre configuración/estado.
+            if let Ok(pre) = resolve_project_readonly(&project_arg) {
+                sync_tracking::preflight(&pre, args.scope.as_deref(), args.discard)?;
+            }
+            if args.dry_run {
+                // Vista previa: sin registro, sin lock de escritura y sin
+                // migrar configuración ni estado.
+                let p = resolve_project_readonly(&project_arg)?;
+                return sync::run(&p, args);
+            }
             let p = resolve_project(&project_arg)?;
             touch_registry(&p, "sync");
             let _lock = p.lock("sync")?;

@@ -103,6 +103,22 @@ impl Registry {
         Self::load_from(&registry_path()?)
     }
 
+    /// Como [`Self::load`], pero de solo lectura: no crea ni migra
+    /// directorios; un registro en una ubicación anterior se lee donde está.
+    /// Lo usan las vistas previas de solo lectura (`sync --dry-run`).
+    pub fn load_readonly() -> Result<Self> {
+        let path = archeology_core::paths::config_dir_readonly()?.join("registry.toml");
+        if !path.is_file() {
+            for legacy in legacy_config_dirs() {
+                let candidate = legacy.join("registry.toml");
+                if candidate.is_file() {
+                    return Self::load_from(&candidate);
+                }
+            }
+        }
+        Self::load_from(&path)
+    }
+
     fn load_from(path: &Path) -> Result<Self> {
         if !path.is_file() {
             return Ok(Self::default());

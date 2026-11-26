@@ -14,18 +14,31 @@ pub enum SiteCmd {
         version: String,
     },
     /// Regenera wiki, specs, sidebar y llms.txt sin lanzar VitePress.
-    Sync,
+    Sync {
+        /// Sitio separado de un alcance (p. ej. un cliente), en el espacio de trabajo.
+        #[arg(long)]
+        scope: Option<String>,
+    },
     /// Servidor de desarrollo de VitePress.
     Dev {
         /// Aprueba ejecutar la configuración de VitePress del proyecto (JavaScript del repositorio).
         #[arg(long, short = 'y')]
         yes: bool,
+        /// Sitio separado de un alcance (p. ej. un cliente), en el espacio de trabajo.
+        #[arg(long)]
+        scope: Option<String>,
     },
     /// Build de producción de VitePress.
     Build {
         /// Aprueba ejecutar la configuración de VitePress del proyecto (JavaScript del repositorio).
         #[arg(long, short = 'y')]
         yes: bool,
+        /// Sitio separado de un alcance (p. ej. un cliente), en el espacio de trabajo.
+        #[arg(long)]
+        scope: Option<String>,
+        /// Carpeta del build (por defecto, `.vitepress/dist` del sitio).
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
     },
 }
 
@@ -116,24 +129,74 @@ pub fn setup(version: &str) -> Result<()> {
 pub fn run(project: &Project, cmd: SiteCmd) -> Result<()> {
     match cmd {
         SiteCmd::Setup { version } => setup(&version),
-        SiteCmd::Sync => sync(project),
-        SiteCmd::Dev { yes } => {
-            sync(project)?;
-            super::toolchain::run_vitepress(project, "dev", yes)
+        SiteCmd::Sync { scope } => match scope {
+            Some(scope) => sync_scope(project, &scope).map(|_| ()),
+            None => sync(project),
+        },
+        SiteCmd::Dev { yes, scope } => {
+            let docs = synced_site(project, scope.as_deref())?;
+            super::toolchain::run_vitepress_in(project, &docs, "dev", &[], yes)
         }
-        SiteCmd::Build { yes } => {
-            sync(project)?;
-            super::toolchain::run_vitepress(project, "build", yes)
+        SiteCmd::Build { yes, scope, out } => {
+            let docs = synced_site(project, scope.as_deref())?;
+            // VitePress resuelve `--outDir` contra el sitio: se pasa absoluta.
+            let extra = match out {
+                Some(out) if out.is_absolute() => {
+                    vec!["--outDir".to_string(), out.display().to_string()]
+                }
+                Some(out) => vec![
+                    "--outDir".to_string(),
+                    std::env::current_dir()?.join(out).display().to_string(),
+                ],
+                None => Vec::new(),
+            };
+            super::toolchain::run_vitepress_in(project, &docs, "build", &extra, yes)
         }
     }
 }
 
-/// Prepara `docs/` (RF-112 a RF-115, RF-164).
-pub fn sync(project: &Project) -> Result<()> {
+/// Sitio listo para VitePress: `docs/` o el sitio de un alcance.
+fn synced_site(project: &Project, scope: Option<&str>) -> Result<std::path::PathBuf> {
+    match scope {
+        Some(scope) => sync_scope(project, scope),
+        None => {
+            sync(project)?;
+            Ok(project.docs_dir())
+        }
+    }
+}
+
+/// `docs/.vitepress` necesita la configuración (la crea `init`).
+fn require_config(project: &Project) -> Result<()> {
     let vp = project.docs_dir().join(".vitepress");
     if !vp.join("config.mts").is_file() && !vp.join("config.ts").is_file() {
         anyhow::bail!(t!("cli.site.no_config"));
     }
+    Ok(())
+}
+
+/// Sitio separado de un alcance (p. ej. un cliente) en el espacio de
+/// trabajo: notas comunes y las suyas, sin las de otros alcances ni el
+/// dashboard. Devuelve su carpeta.
+fn sync_scope(project: &Project, scope: &str) -> Result<std::path::PathBuf> {
+    require_config(project)?;
+    let (dir, report) = crate::ui::with_spinner(
+        t!("cli.site.preparing"),
+        || -> Result<(std::path::PathBuf, archeology_core::site::SiteReport)> {
+            Ok(archeology_core::site::prepare_scope(project, scope)?)
+        },
+    )?;
+    print_summary(&report);
+    eprintln!(
+        "{}",
+        t!("cli.site.scope_ready", scope = scope, path = dir.display())
+    );
+    Ok(dir)
+}
+
+/// Prepara `docs/` (RF-112 a RF-115, RF-164).
+pub fn sync(project: &Project) -> Result<()> {
+    require_config(project)?;
     let report = crate::ui::with_spinner(
         t!("cli.site.preparing"),
         || -> Result<archeology_core::site::SiteReport> {
@@ -141,6 +204,11 @@ pub fn sync(project: &Project) -> Result<()> {
             Ok(archeology_core::site::prepare(project)?)
         },
     )?;
+    print_summary(&report);
+    Ok(())
+}
+
+fn print_summary(report: &archeology_core::site::SiteReport) {
     eprintln!(
         "{}",
         t!(
@@ -159,5 +227,4 @@ pub fn sync(project: &Project) -> Result<()> {
             )
         );
     }
-    Ok(())
 }

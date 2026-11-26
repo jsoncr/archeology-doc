@@ -101,7 +101,14 @@ pub fn scan_project(project: &Project, opts: &ScanOptions) -> Result<Inventory> 
         .git_exclude(true)
         .git_global(true)
         .require_git(false)
-        .overrides(overrides);
+        .overrides(overrides)
+        // Proyecto anidado (subdirectorio con su propio archeology-doc.toml):
+        // se documenta por su cuenta, no como código de este.
+        .filter_entry(|e| {
+            e.depth() == 0
+                || !e.file_type().is_some_and(|t| t.is_dir())
+                || !archeology_core::project::is_project_dir(e.path())
+        });
 
     let mut inv = Inventory {
         version: 1,
@@ -219,6 +226,12 @@ pub fn scan_project(project: &Project, opts: &ScanOptions) -> Result<Inventory> 
             "scan.phase.git_history"
         )));
         inv.git = git::analyze(root);
+        // Los proyectos anidados se documentan por su cuenta.
+        if let Some(stats) = inv.git.as_mut() {
+            stats
+                .hotspots
+                .retain(|path, _| !project.in_nested_project(path));
+        }
     } else {
         inv.git = Option::<GitStats>::None;
     }

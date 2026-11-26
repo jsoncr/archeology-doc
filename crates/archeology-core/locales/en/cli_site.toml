@@ -40,6 +40,7 @@ installed = "vitepress {version} installed in {path}"
 no_config = "docs/.vitepress/config.mts not found; run `adoc init` first"
 preparing = "Preparing site: wiki, specs, dashboard, sidebar and llms.txt…"
 summary = "site: {items} pages in the sidebar ({wiki} from the vault, {specs} specs)"
+scope_ready = "site of scope {scope} in {path} (outside the repository; `adoc site build --scope {scope} --out <dir>` to publish it)"
 unresolved_links = "warning: wikilinks without a target (left as text): {links}"
 
 # `adoc spec` is temporarily disabled (commands/spec.rs is not compiled):

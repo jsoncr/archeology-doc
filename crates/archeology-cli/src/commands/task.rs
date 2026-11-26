@@ -276,7 +276,14 @@ fn done(project: &Project, id: &str, force: bool) -> Result<()> {
     let meta = planner::parse_task(&text).with_context(|| t!("cli.task.invalid_frontmatter"))?;
 
     // Validar la salida antes de cerrar la tarea (RF-050, §14.2).
-    let issues = validate::validate_task_output(project, &meta.produce, &meta.optional, None);
+    let issues = validate::check_task_output(
+        project,
+        &meta.produce,
+        &meta.optional,
+        None,
+        meta.verified_commit_target.as_deref(),
+    )
+    .issues;
     let errors: Vec<_> = issues
         .iter()
         .filter(|i| i.severity == IssueSeverity::Error)
@@ -512,8 +519,14 @@ fn run_interactive(project: &Project, id: &str, agent: &str, model: Option<Strin
         );
     }
 
-    let issues =
-        validate::validate_task_output(project, &meta.produce, &meta.optional, Some(start));
+    let issues = validate::check_task_output(
+        project,
+        &meta.produce,
+        &meta.optional,
+        Some(start),
+        meta.verified_commit_target.as_deref(),
+    )
+    .issues;
     let errors: Vec<_> = issues
         .iter()
         .filter(|i| i.severity == IssueSeverity::Error)

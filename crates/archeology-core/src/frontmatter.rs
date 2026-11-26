@@ -161,6 +161,25 @@ impl NoteFrontmatter {
     pub fn get(&self, key: &str) -> Option<&serde_yaml::Value> {
         self.fields.get(serde_yaml::Value::String(key.into()))
     }
+
+    /// Alcances (clientes) a los que aplica la nota (`applies_to`). `None`
+    /// sin el campo: aplica a todos. `Some(Err)` si no es una lista no vacía
+    /// de identificadores de alcance (lo rechaza la validación).
+    pub fn applies_to(&self) -> Option<std::result::Result<Vec<String>, ()>> {
+        let value = self.get("applies_to")?;
+        let Some(items) = value.as_sequence() else {
+            return Some(Err(()));
+        };
+        let scopes: Option<Vec<String>> = items
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| crate::tracking::is_valid_scope(s))
+                    .map(String::from)
+            })
+            .collect();
+        Some(scopes.filter(|s| !s.is_empty()).ok_or(()))
+    }
 }
 
 /// Error de validación de una nota.
@@ -246,6 +265,9 @@ pub fn validate_note(path: &Path, text: &str, project_root: &Path) -> Vec<NoteIs
             ),
         )),
         _ => {}
+    }
+    if let Some(Err(())) = fm.applies_to() {
+        issues.push(err(&display, t!("core.note.applies_to_invalid")));
     }
     if let Some(s) = fm.status.as_deref() {
         if !STATUSES.contains(&s) {
@@ -684,5 +706,27 @@ mod tests {
         let ok = "---\nid: n\ntype: module\nsources:\n  - ./a.rs:1\n---\n";
         assert!(validate_note(Path::new("n.md"), ok, &root).is_empty());
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn applies_to_must_be_a_non_empty_list_of_scopes() {
+        let note = |extra: &str| format!("---\nid: n\ntype: module\n{extra}---\n# n\n");
+        let applies_errors = |extra: &str| {
+            validate_note(Path::new("n.md"), &note(extra), Path::new("/no-existe"))
+                .iter()
+                .filter(|i| i.severity == IssueSeverity::Error && i.message.contains("applies_to"))
+                .count()
+        };
+        assert_eq!(applies_errors(""), 0);
+        assert_eq!(applies_errors("applies_to: [client-a, client_b]\n"), 0);
+        for bad in [
+            "applies_to: client-a\n",
+            "applies_to: []\n",
+            "applies_to: [Cliente A]\n",
+        ] {
+            assert_eq!(applies_errors(bad), 1, "{bad}");
+        }
+        let fm = NoteFrontmatter::parse(&note("applies_to: [client-a]\n")).unwrap();
+        assert_eq!(fm.applies_to(), Some(Ok(vec!["client-a".to_string()])));
     }
 }

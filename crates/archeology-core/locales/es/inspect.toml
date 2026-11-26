@@ -6,6 +6,8 @@
 stale_not_reverified = "nota desactualizada sin re-verificar: corrígela o confirma que sigue vigente (pon `updated: <fecha>` y quita `status: stale`)"
 still_stale = "la nota se editó pero sigue con `status: stale`: cámbialo a `status: draft` cuando esté verificada"
 still_template = "la nota sigue siendo la plantilla: complétala con contenido y `sources`"
+missing_evidence = "falta `verified_commit: {target}` o `verification` con evidencia en el frontmatter"
+note_not_verifiable = "la nota destino no es un markdown legible dentro del vault: no se puede verificar"
 
 [core.task_output]
 more = "+{count} más"
@@ -21,6 +23,8 @@ no_notes = "ninguna nota nueva ni actualizada en {count} carpetas: {files}"
 no_notes_one = "ninguna nota nueva ni actualizada en {files}"
 invalid = "{count} notas no pasan la validación: {files}"
 invalid_one = "1 nota no pasa la validación: {files}"
+evidence = "{count} notas sin evidencia de verificación (verified_commit/verification): {files}"
+evidence_one = "1 nota sin evidencia de verificación (verified_commit/verification): {files}"
 stale_in_dirs = " ({count} desactualizadas sin re-verificar: {files})"
 fix_stale = "re-verifica las notas (`updated: <fecha>` y quita `status: stale`) y reintenta con `adoc inspect --resume`, o edítalas y ejecuta `adoc task done {id}`"
 fix_output = "revisa la tarea con `adoc task show {id}` y reintenta con `adoc inspect --resume`"
@@ -45,6 +49,7 @@ no_notes = "ninguna nota nueva ni actualizada en esta carpeta"
 stale = "desactualizada y sin re-verificar: corrígela o confirma que sigue vigente (`updated: <fecha>` y `status: draft`)"
 still_stale = "editada pero sigue con `status: stale`: cámbialo a `status: draft`"
 template = "sigue siendo la plantilla: complétala con contenido y `sources`"
+missing_evidence = "sin evidencia del lote: añade `verified_commit` y `verification` (qué revisaste, pruebas o motivo de «sin impacto»)"
 
 [cli.inspect.out]
 tasks_to_run = "{count} tareas por ejecutar"

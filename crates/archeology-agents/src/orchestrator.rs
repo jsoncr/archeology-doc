@@ -415,6 +415,7 @@ pub fn run_tasks(project: &Project, opts: &InspectOptions) -> Result<InspectRepo
                         &t.meta.produce,
                         &t.meta.optional,
                         Some(task_start),
+                        t.meta.verified_commit_target.as_deref(),
                     );
                     problems = check.problems.clone();
                     stale_in_dirs = check.stale_in_dirs.clone();
@@ -926,6 +927,7 @@ mod tests {
                 depends_on: deps.iter().map(|d| d.to_string()).collect(),
                 produce: vec![],
                 optional: vec![],
+                verified_commit_target: None,
             },
             path: PathBuf::new(),
             content: String::new(),

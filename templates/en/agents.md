@@ -17,15 +17,36 @@ This project is documented with **archeology-doc**. The knowledge lives in
 Keep the documentation up to date in the same session, without rebuilding the plan:
 
 1. Before touching a zone, `adoc context <path>` (see above).
-2. When the change is done, run `adoc sync`. It marks `status: stale` only the
-   notes that cite the files you changed, reopens their tasks and creates
-   `UPD-<module>` tasks for new code that no note cites.
+2. When the change is done, run `adoc sync`. What it does depends on whether
+   the project uses versioned tracking (manifests in `archeology-doc.tracking/`):
+   - Without tracking: it marks `status: stale` only the notes that cite the
+     files you changed, reopens their tasks and creates `UPD-<module>` tasks
+     for new code that no note cites.
+   - With tracking: it does not mark `stale`; from the changes already
+     committed in git it creates a batch of `UPD-<scope>-…` tasks, one per
+     destination note. If the project has several scopes (e.g. `backend` and
+     `frontend`), use `adoc sync --scope <scope>`.
 3. For each note marked `stale`: fix what changed, update `sources` with
    `path:line` and `updated`, and set it back to `status: draft`.
-4. If `sync` created `UPD-…` tasks, document those files in the module note
-   (and add them to `sources`) or leave them for `adoc inspect`.
+4. For each `UPD-…` task: document the `# Read` files in the `# Produce` note
+   (and add them to `sources`) or leave it for `adoc inspect`. In a batch task,
+   also record the evidence that `# Verification` asks for.
 5. Close each task you resolved with `adoc task done <id>` (it validates the note).
    Do not run `adoc plan --force` for a one-off change.
+
+If the change alters behavior or configuration that can be documented:
+
+- Destination: state which notes or documents must reflect it, or justify
+  why none of them changes.
+- Scope: with tracking, write only in your scope's `output_dir` (the manifest
+  in `archeology-doc.tracking/` with the `project_id` of `archeology-doc.toml`;
+  with several, the one covering the files you changed). Do not edit notes of
+  other scopes: in a variant, the core's; in a component, another one's. A
+  common note that applies only to some clients declares it in its frontmatter:
+  `applies_to: [<scope>, …]`.
+- Evidence: record the commit that introduces it (hash and change summary).
+- Never approve (`adoc sync --approve`) or discard (`--discard`) a batch on the
+  user's behalf: only the user decides.
 
 ### When ending a session
 
@@ -41,7 +62,8 @@ Keep the documentation up to date in the same session, without rebuilding the pl
 - The documented business rules are in `{{ knowledge_dir }}/features/` and
   `{{ knowledge_dir }}/modules/`.
 - Never modify `openspec/specs/` directly; changes go in
-  `openspec/changes/`.
+  `openspec/changes/`. When you implement or archive a change, document the
+  result in the vault (`openspec-docs` skill).
 - Do not edit notes with `locked: true` or the content of the
   `<!-- archeology-doc:begin ... -->` regions: only archeology-doc regenerates them.
 - Write the notes in English.

@@ -133,6 +133,10 @@ about = "Detecta cambios en el código, marca notas desactualizadas y reabre sus
 since = "Comparar contra una ref git en vez de los hashes guardados"
 dry_run = "Mostrar qué cambiaría sin modificar notas, tareas ni estado"
 format = "Formato de salida"
+no_tasks = "No crear tareas de actualización para el código que ninguna nota cita"
+approve = "Aprobar el lote de seguimiento activo tras revalidar tareas y evidencia (requiere un manifiesto en archeology-doc.tracking/)"
+discard = "Descartar el lote de seguimiento activo (sus tareas sin cerrar) sin tocar el manifiesto ni las notas"
+scope = "Alcance de seguimiento con el que trabajar (obligatorio si el proyecto se divide en componentes)"
 
 [cli.help.site]
 about = "Sitio de documentación VitePress"
@@ -144,16 +148,21 @@ version = "Versión de VitePress"
 
 [cli.help.site.sync]
 about = "Regenera wiki, specs, sidebar y llms.txt sin lanzar VitePress"
+[cli.help.site.sync.arg]
+scope = "Sitio separado de un alcance (p. ej. un cliente): notas comunes y las suyas, en el espacio de trabajo"
 
 [cli.help.site.dev]
 about = "Servidor de desarrollo de VitePress"
 [cli.help.site.dev.arg]
 yes = "Aprueba ejecutar la configuración de VitePress del proyecto (JavaScript del repositorio)"
+scope = "Sitio separado de un alcance (p. ej. un cliente): notas comunes y las suyas, en el espacio de trabajo"
 
 [cli.help.site.build]
 about = "Build de producción de VitePress"
 [cli.help.site.build.arg]
 yes = "Aprueba ejecutar la configuración de VitePress del proyecto (JavaScript del repositorio)"
+scope = "Sitio separado de un alcance (p. ej. un cliente): notas comunes y las suyas, en el espacio de trabajo"
+out = "Carpeta del build (por defecto, `.vitepress/dist` del sitio)"
 
 [cli.help.agent]
 about = "Lista y prueba adaptadores de agentes"

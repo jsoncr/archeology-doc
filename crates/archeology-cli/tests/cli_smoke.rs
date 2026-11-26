@@ -602,6 +602,8 @@ fn scan_writes_agent_context_adapters_and_skills() {
         .root
         .join(".agents/skills/project-memory/SKILL.md")
         .is_file());
+    // Sin OpenSpec no hay skill para documentar sus cambios.
+    assert!(!sb.root.join(".agents/skills/openspec-docs").exists());
     assert!(sb.root.join("knowledge/_templates/session.md").is_file());
     assert!(
         fs::read_to_string(sb.root.join("knowledge/memory/facts.md"))
@@ -2603,6 +2605,157 @@ fn sync_marks_cited_change_and_dry_run_keeps_everything() {
         .contains("T-002"));
 }
 
+/// `sync` refresca solo la región `context` de AGENTS.md, con o sin
+/// inventario: lo crea si falta, migra marcadores antiguos y conserva el
+/// texto del usuario y la región `project` tal cual.
+#[test]
+fn sync_updates_only_the_agents_md_context_region() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+
+    // Sin AGENTS.md ni inventario: se crea solo con la región `context`.
+    fs::remove_file(sb.root.join("AGENTS.md")).unwrap();
+    let (_, json) = run_lang(&sb, "en", &["sync", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["agents_md"], "updated", "{json}");
+    let agents = fs::read_to_string(sb.root.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("archeology-doc:begin context"), "{agents}");
+    assert!(!agents.contains("archeology-doc:begin project"), "{agents}");
+
+    // Texto del usuario y una región `project` propia se conservan.
+    let with_user_text = format!(
+        "# Propio\n\nTexto del equipo.\n\n<!-- archeology-doc:begin project -->\n\nComandos propios.\n\n<!-- archeology-doc:end project -->\n\n{agents}"
+    );
+    fs::write(sb.root.join("AGENTS.md"), &with_user_text).unwrap();
+    let (_, json) = run_lang(&sb, "en", &["sync", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["agents_md"], "up_to_date", "{json}");
+    let agents = fs::read_to_string(sb.root.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("Texto del equipo."), "{agents}");
+    assert!(agents.contains("Comandos propios."), "{agents}");
+
+    // Marcadores antiguos (arqueology-doc:) en `context`: se migran sin
+    // tocar el resto del archivo.
+    let legacy = agents
+        .replace(
+            "archeology-doc:begin context",
+            "arqueology-doc:begin context",
+        )
+        .replace("archeology-doc:end context", "arqueology-doc:end context");
+    fs::write(sb.root.join("AGENTS.md"), &legacy).unwrap();
+    let (_, json) = run_lang(&sb, "en", &["sync", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["agents_md"], "updated", "{json}");
+    let agents = fs::read_to_string(sb.root.join("AGENTS.md")).unwrap();
+    assert!(!agents.contains("arqueology-doc:"), "{agents}");
+    assert_eq!(agents.matches("archeology-doc:begin context").count(), 1);
+    assert_eq!(agents.matches("archeology-doc:begin project").count(), 1);
+    assert!(agents.contains("Texto del equipo."), "{agents}");
+    assert!(agents.contains("Comandos propios."), "{agents}");
+
+    // Idempotente: la segunda ejecución no reescribe ni lo menciona.
+    let (_, json) = run_lang(&sb, "en", &["sync", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["agents_md"], "up_to_date", "{json}");
+    let out = sb.run(&["sync"]);
+    assert!(!out.contains("AGENTS.md"), "{out}");
+}
+
+/// `sync --dry-run` es de solo lectura incluso en un checkout con nombres
+/// antiguos: no renombra la configuración, no mueve el estado, no crea el
+/// registro ni el espacio de trabajo y no toca AGENTS.md.
+#[test]
+fn sync_dry_run_writes_nothing_in_a_legacy_checkout() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    // Como si viniera de una versión anterior: configuración y estado con
+    // el nombre antiguo dentro del repositorio, y nada en el global.
+    fs::rename(
+        sb.root.join("archeology-doc.toml"),
+        sb.root.join("arqueology-doc.toml"),
+    )
+    .unwrap();
+    fs::create_dir_all(sb.root.join(".arqueology-doc")).unwrap();
+    fs::write(
+        sb.root.join(".arqueology-doc/state.json"),
+        r#"{"version":1}"#,
+    )
+    .unwrap();
+    fs::remove_file(sb.root.join("AGENTS.md")).unwrap();
+    fs::remove_dir_all(&sb.config).unwrap();
+
+    let (_, json) = run_lang(&sb, "en", &["sync", "--dry-run", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["agents_md"], "would_update", "{json}");
+
+    // Cero escrituras: todo sigue donde estaba.
+    assert!(sb.root.join("arqueology-doc.toml").is_file());
+    assert!(!sb.root.join("archeology-doc.toml").exists());
+    assert_eq!(
+        fs::read_to_string(sb.root.join(".arqueology-doc/state.json")).unwrap(),
+        r#"{"version":1}"#
+    );
+    assert!(!sb.root.join("AGENTS.md").exists());
+    assert!(!sb.config.exists(), "dry-run no debe crear nada");
+
+    // La ejecución real sí migra la configuración y el estado, y crea AGENTS.md.
+    sb.run(&["sync"]);
+    assert!(sb.root.join("archeology-doc.toml").is_file());
+    assert!(!sb.root.join("arqueology-doc.toml").exists());
+    assert!(!sb.root.join(".arqueology-doc").exists());
+    assert!(sb.root.join("AGENTS.md").is_file());
+    assert!(sb.work().join("state.json").is_file());
+}
+
+/// `sync --dry-run --project` tampoco toca el registro, el estado ni el lock.
+#[test]
+fn sync_dry_run_with_project_flag_touches_nothing() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    sb.run(&["scan"]);
+    sb.run(&["sync"]); // línea base: crea state.json
+    let registry = sb.config.join("registry.toml");
+    let state = sb.work().join("state.json");
+    let lock = sb.work().join("project.lock");
+    let (reg_before, state_before, lock_before) = (
+        fs::read_to_string(&registry).unwrap(),
+        fs::read_to_string(&state).unwrap(),
+        fs::read_to_string(&lock).unwrap_or_default(),
+    );
+
+    let (_, json) = run_lang(
+        &sb,
+        "en",
+        &["sync", "--dry-run", "--format", "json", "--project", "proj"],
+    );
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["agents_md"], "up_to_date", "{json}");
+    assert_eq!(fs::read_to_string(&registry).unwrap(), reg_before);
+    assert_eq!(fs::read_to_string(&state).unwrap(), state_before);
+    assert_eq!(fs::read_to_string(&lock).unwrap_or_default(), lock_before);
+}
+
+/// Una región gestionada dañada aborta `sync` sin tocar el archivo.
+#[test]
+fn sync_fails_on_damaged_agents_md_region() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    let broken = "# Mío\n\n<!-- archeology-doc:begin context -->\nsin cierre\n";
+    fs::write(sb.root.join("AGENTS.md"), broken).unwrap();
+
+    let out = sb.cmd().args(["sync"]).assert().failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(err.contains("desbalanceados"), "{err}");
+    assert_eq!(
+        fs::read_to_string(sb.root.join("AGENTS.md")).unwrap(),
+        broken
+    );
+}
+
 // --- inspect: validación y formato ---
 
 /// Proyecto con todas las tareas hechas por el agente falso. Con `stale`,
@@ -4157,4 +4310,1134 @@ fn context_query_only_populates_the_zone() {
         .as_array()
         .unwrap()
         .is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Seguimiento versionado por lotes (`archeology-doc.tracking.toml`)
+// ---------------------------------------------------------------------------
+
+/// `git add -A && git commit` para commits posteriores al inicial.
+fn git_commit_all(root: &Path, msg: &str) {
+    for args in [
+        vec!["add", "-A"],
+        vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            msg,
+        ],
+    ] {
+        let ok = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+}
+
+fn git_oid(root: &Path, rev: &str) -> String {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", rev])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// `id` de `[project]` en `archeology-doc.toml`.
+fn project_id(root: &Path) -> String {
+    fs::read_to_string(root.join("archeology-doc.toml"))
+        .unwrap()
+        .lines()
+        .find(|l| l.starts_with("id = "))
+        .map(|l| l.trim_start_matches("id = ").trim_matches('"').to_string())
+        .unwrap()
+}
+
+fn write_tracking_manifest(
+    root: &Path,
+    scope: &str,
+    output_dir: &str,
+    base: &str,
+    core_commit: Option<&str>,
+) {
+    let core = core_commit
+        .map(|c| format!("core_commit = \"{c}\"\n"))
+        .unwrap_or_default();
+    write_manifest_with(root, scope, output_dir, base, &core);
+}
+
+/// Manifiesto `archeology-doc.tracking/<scope>.toml` con líneas TOML
+/// adicionales (`variant_of`, `paths`, `core_commit`).
+fn write_manifest_with(root: &Path, scope: &str, output_dir: &str, base: &str, extra: &str) {
+    fs::create_dir_all(root.join("archeology-doc.tracking")).unwrap();
+    fs::write(
+        root.join(format!("archeology-doc.tracking/{scope}.toml")),
+        format!(
+            "# Seguimiento versionado de la documentación.\nscope = \"{scope}\"\nproject_id = \"{}\"\ndocumented_commit = \"{base}\"\noutput_dir = \"{output_dir}\"\n{extra}",
+            project_id(root)
+        ),
+    )
+    .unwrap();
+}
+
+/// `git <args>` en `root`, con identidad para commits y merges.
+fn git(root: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(root)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+/// Espacio de trabajo del proyecto con ese id (`<nombre>-<id>`): tras
+/// `init --new-id` conviven varios.
+fn work_of(sb: &Sandbox, id: &str) -> std::path::PathBuf {
+    fs::read_dir(sb.config.join("projects"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().ends_with(id))
+        })
+        .unwrap_or_else(|| panic!("sin espacio de trabajo para {id}"))
+}
+
+/// Ids `UPD-*` (sin `.md`) del espacio de trabajo del proyecto.
+fn tracking_tasks(work: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(work.join("tasks"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(".md"))
+                .map(String::from)
+        })
+        .filter(|n| n.starts_with("UPD-"))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Nota destino válida; `evidence = false` la deja sin `verified_commit`
+/// ni `verification` (la evidencia que exige el lote).
+fn tracking_note(id: &str, source: &str, target: &str, evidence: bool) -> String {
+    let extra = if evidence {
+        format!("verified_commit: {target}\nverification: \"revisado el diff del lote: sin impacto en interfaces\"\n")
+    } else {
+        String::new()
+    };
+    format!(
+        "---\nid: {id}\ntype: module\nstatus: draft\nupdated: 2026-01-01\n{extra}sources:\n  - {source}:1\n---\n\n# {id}\n\nNota del lote.\n"
+    )
+}
+
+/// El lote completo: opt-in con config y borrado, previsión sin escritura,
+/// deduplicación del objetivo, bloqueos de `--approve` y aprobación.
+#[test]
+fn sync_tracking_batch_lifecycle() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    git_init(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    sb.run(&["scan"]);
+    write_tracking_manifest(
+        &sb.root,
+        "core",
+        "knowledge",
+        &git_oid(&sb.root, "HEAD"),
+        None,
+    );
+    git_commit_all(&sb.root, "docs iniciales y manifiesto");
+
+    // Rango del lote: código nuevo, un borrado y un cambio de config.
+    fs::write(sb.root.join("src/extra.py"), "x = 1\n").unwrap();
+    fs::remove_file(sb.root.join("src/main.py")).unwrap();
+    let cfg = fs::read_to_string(sb.root.join("archeology-doc.toml")).unwrap();
+    fs::write(
+        sb.root.join("archeology-doc.toml"),
+        format!("{cfg}\n# revisión del lote\n"),
+    )
+    .unwrap();
+    git_commit_all(&sb.root, "cambios del lote");
+    let target = git_oid(&sb.root, "HEAD");
+
+    // --dry-run: previsión sin escribir tareas ni estado.
+    let dry = sb.run(&["sync", "--dry-run"]);
+    assert!(dry.contains("se crearía el lote"), "{dry}");
+    assert!(tracking_tasks(&sb.work()).is_empty());
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(sb.work().join("state.json")).unwrap()).unwrap();
+    assert!(state["tracking"]["core"]["batch"].is_null(), "{state}");
+
+    // Lote real: una tarea por nota destino (src + config raíz).
+    let out = sb.run(&["sync"]);
+    assert!(out.contains("lote nuevo"), "{out}");
+    let tasks_dir = sb.work().join("tasks");
+    let tasks = tracking_tasks(&sb.work());
+    assert_eq!(tasks.len(), 2, "{tasks:?}");
+    let texts: Vec<(String, String)> = tasks
+        .iter()
+        .map(|t| {
+            (
+                t.clone(),
+                fs::read_to_string(tasks_dir.join(format!("{t}.md"))).unwrap(),
+            )
+        })
+        .collect();
+    let (src_id, src_text) = texts
+        .iter()
+        .find(|(_, t)| t.contains("knowledge/modules/src.md"))
+        .map(|(id, t)| (id.clone(), t.clone()))
+        .expect("tarea de knowledge/modules/src.md");
+    assert!(
+        src_text.contains(&format!("verified_commit_target: {target}")),
+        "{src_text}"
+    );
+    assert!(src_text.contains("src/extra.py"), "{src_text}");
+    // El borrado también entra en `# Leer` (hay que verificar su impacto).
+    assert!(src_text.contains("src/main.py"), "{src_text}");
+    assert!(src_text.contains("# Verificación"), "{src_text}");
+    let (cfg_id, cfg_text) = texts
+        .iter()
+        .find(|(_, t)| t.contains("archeology-doc.toml"))
+        .map(|(id, t)| (id.clone(), t.clone()))
+        .expect("tarea que cubre archeology-doc.toml");
+
+    // Idempotente: objetivo ya capturado, no se crea nada nuevo.
+    let before: Vec<(String, String)> = texts;
+    let out = sb.run(&["sync"]);
+    assert!(out.contains("lote activo"), "{out}");
+    let after: Vec<(String, String)> = tracking_tasks(&sb.work())
+        .iter()
+        .map(|t| {
+            (
+                t.clone(),
+                fs::read_to_string(tasks_dir.join(format!("{t}.md"))).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(before, after, "el lote activo no se reescribe");
+
+    // --approve con tareas pendientes → rechaza.
+    let err = sb.cmd().args(["sync", "--approve"]).assert().failure();
+    let stderr = String::from_utf8_lossy(&err.get_output().stderr).to_string();
+    assert!(stderr.contains("pendiente"), "{stderr}");
+
+    // Nota sin la evidencia del lote: `task done` normal también la exige.
+    fs::create_dir_all(sb.root.join("knowledge/modules")).unwrap();
+    fs::write(
+        sb.root.join("knowledge/modules/src.md"),
+        tracking_note("mod-src", "src/extra.py", &target, false),
+    )
+    .unwrap();
+    let err = sb.cmd().args(["task", "done", &src_id]).assert().failure();
+    let stderr = String::from_utf8_lossy(&err.get_output().stderr).to_string();
+    assert!(stderr.contains("evidencia"), "{stderr}");
+
+    // done --force no prueba nada: approve revalida evidencia y salidas.
+    sb.run(&["task", "done", &src_id, "--force"]);
+    sb.run(&["task", "done", &cfg_id, "--force"]);
+    let err = sb.cmd().args(["sync", "--approve"]).assert().failure();
+    let stderr = String::from_utf8_lossy(&err.get_output().stderr).to_string();
+    assert!(stderr.contains("evidencia"), "{stderr}");
+
+    // Evidencia correcta pero fuente modificada tras el objetivo → rechaza.
+    fs::write(
+        sb.root.join("knowledge/modules/src.md"),
+        tracking_note("mod-src", "src/extra.py", &target, true),
+    )
+    .unwrap();
+    // Destino de la tarea de config (`# Produce`: `- `knowledge/…``).
+    let cfg_note = cfg_text
+        .lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix("- `"))
+        .map(|l| l.trim_end_matches('`').to_string())
+        .expect("destino de la nota de config");
+    // Con un aviso de validación (confianza no estándar): como `task done`,
+    // `--approve` lo muestra pero no bloquea.
+    fs::write(
+        sb.root.join(&cfg_note),
+        tracking_note("mod-cfg", "archeology-doc.toml", &target, true)
+            .replace("status: draft", "status: draft\nconfidence: altisima"),
+    )
+    .unwrap();
+    fs::write(sb.root.join("src/extra.py"), "x = 2\n").unwrap();
+    let err = sb.cmd().args(["sync", "--approve"]).assert().failure();
+    let stderr = String::from_utf8_lossy(&err.get_output().stderr).to_string();
+    assert!(stderr.contains("src/extra.py"), "{stderr}");
+
+    // Restaurada la fuente (solo con CRLF, como con `core.autocrlf` en
+    // Windows: el fin de línea no es un cambio), el lote se aprueba y avanza
+    // el manifiesto.
+    fs::write(sb.root.join("src/extra.py"), "x = 1\r\n").unwrap();
+    let ok = sb.cmd().args(["sync", "--approve"]).assert().success();
+    let out = String::from_utf8_lossy(&ok.get_output().stdout).to_string();
+    let stderr = String::from_utf8_lossy(&ok.get_output().stderr).to_string();
+    assert!(out.contains("Lote aprobado"), "{out}");
+    assert!(stderr.contains("aviso (no bloquea)"), "{stderr}");
+    git(&sb.root, &["checkout", "--", "src/extra.py"]);
+    let manifest = fs::read_to_string(sb.root.join("archeology-doc.tracking/core.toml")).unwrap();
+    assert!(
+        manifest.contains(&format!("documented_commit = \"{target}\"")),
+        "{manifest}"
+    );
+    assert!(
+        manifest.contains("# Seguimiento versionado"),
+        "se preserva el comentario: {manifest}"
+    );
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(sb.work().join("state.json")).unwrap()).unwrap();
+    assert!(state["tracking"]["core"]["batch"].is_null(), "{state}");
+
+    // Rango solo-documental: sin tareas ni requisito de avanzar la base.
+    fs::write(sb.root.join("AGENTS.md"), "# doc\n").unwrap();
+    git_commit_all(&sb.root, "solo documentación");
+    let out = sb.run(&["sync"]);
+    assert!(out.contains("Sin cambios"), "{out}");
+    assert_eq!(tracking_tasks(&sb.work()).len(), 2);
+}
+
+/// Alcance de variante (`output_dir` distinto) y rechazos explícitos de
+/// flags que no combinan con el seguimiento.
+#[test]
+fn sync_tracking_variant_scope_and_flag_rejections() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    git_init(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    sb.run(&["scan"]);
+    git_commit_all(&sb.root, "docs iniciales");
+
+    // Sin manifiesto, `--approve` se rechaza explícitamente.
+    let err = sb.cmd().args(["sync", "--approve"]).assert().failure();
+    let stderr = String::from_utf8_lossy(&err.get_output().stderr).to_string();
+    assert!(stderr.contains("archeology-doc.tracking/"), "{stderr}");
+
+    let base = git_oid(&sb.root, "HEAD");
+    write_tracking_manifest(
+        &sb.root,
+        "client-a",
+        "knowledge/client-a",
+        &base,
+        Some(&base),
+    );
+    git_commit_all(&sb.root, "manifiesto de la variante");
+    fs::write(sb.root.join("src/extra.py"), "x = 1\n").unwrap();
+    git_commit_all(&sb.root, "cambio del lote");
+
+    for (args, frag) in [
+        (vec!["sync", "--approve", "--dry-run"], "--dry-run"),
+        (vec!["sync", "--since", "HEAD~1"], "--since"),
+        (vec!["sync", "--no-tasks"], "--no-tasks"),
+    ] {
+        let err = sb.cmd().args(&args).assert().failure();
+        let stderr = String::from_utf8_lossy(&err.get_output().stderr).to_string();
+        assert!(stderr.contains(frag), "{args:?}: {stderr}");
+    }
+
+    let out = sb.run(&["sync"]);
+    assert!(out.contains("lote nuevo"), "{out}");
+    let tasks = tracking_tasks(&sb.work());
+    assert_eq!(tasks.len(), 1, "{tasks:?}");
+    assert!(tasks[0].starts_with("UPD-client-a-"), "{tasks:?}");
+    let text =
+        fs::read_to_string(sb.work().join("tasks").join(format!("{}.md", tasks[0]))).unwrap();
+    assert!(
+        text.contains("knowledge/client-a/modules/src.md"),
+        "destino dentro del subárbol de la variante: {text}"
+    );
+}
+
+/// Bloqueos (secreto en el rango y nota `locked: true` citada) sin filtrar
+/// rutas sensibles ni declarar cobertura; base divergente rechazada.
+#[test]
+fn sync_tracking_blocks_and_divergence() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    git_init(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    sb.run(&["scan"]);
+
+    // Nota bloqueada que cita la fuente que va a cambiar.
+    fs::create_dir_all(sb.root.join("knowledge/modules")).unwrap();
+    fs::write(
+        sb.root.join("knowledge/modules/src.md"),
+        "---\nid: mod-src\ntype: module\nstatus: draft\nupdated: 2026-01-01\nlocked: true\nsources:\n  - src/main.py\n---\n\n# src\n\nNo tocar.\n",
+    )
+    .unwrap();
+    write_tracking_manifest(
+        &sb.root,
+        "core",
+        "knowledge",
+        &git_oid(&sb.root, "HEAD"),
+        None,
+    );
+    git_commit_all(&sb.root, "nota bloqueada y manifiesto");
+
+    // Rango: fuente citada por una nota bloqueada + un secreto.
+    fs::write(sb.root.join("src/main.py"), "def main():\n    pass\n").unwrap();
+    fs::write(sb.root.join(".env"), "TOKEN=x\n").unwrap();
+    git_commit_all(&sb.root, "cambios bloqueados");
+
+    let out = sb.run(&["sync"]);
+    assert!(out.contains("bloqueada"), "{out}");
+    assert!(out.contains("sensibilidad"), "{out}");
+    // Sin filtrar la ruta sensible ni declarar cobertura.
+    assert!(!out.contains(".env"), "{out}");
+    assert!(tracking_tasks(&sb.work()).is_empty());
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(sb.work().join("state.json")).unwrap()).unwrap();
+    assert!(state["tracking"]["core"]["batch"].is_null(), "{state}");
+
+    // Divergencia: una base que existe pero no es ancestro de HEAD.
+    for args in [
+        vec!["checkout", "-q", "-b", "lado"],
+        vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "rama",
+        ],
+    ] {
+        let ok = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&sb.root)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+    let side = git_oid(&sb.root, "HEAD");
+    let ok = std::process::Command::new("git")
+        .args(["checkout", "-q", "main"])
+        .current_dir(&sb.root)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    write_tracking_manifest(&sb.root, "core", "knowledge", &side, None);
+    let err = sb.cmd().args(["sync"]).assert().failure();
+    let stderr = String::from_utf8_lossy(&err.get_output().stderr).to_string();
+    assert!(stderr.contains("ya no es ancestro"), "{stderr}");
+}
+
+/// Core y variante en ramas: un manifiesto por alcance (el merge del core
+/// no choca) y la variante solo documenta lo que difiere del core.
+#[test]
+fn sync_tracking_variant_documents_only_its_delta() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    git_init(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    let core_id = project_id(&sb.root);
+    write_tracking_manifest(
+        &sb.root,
+        "core",
+        "knowledge",
+        &git_oid(&sb.root, "HEAD"),
+        None,
+    );
+    git_commit_all(&sb.root, "core con seguimiento");
+
+    // Alta de la variante en su rama: id propio y manifiesto propio.
+    git(&sb.root, &["checkout", "-q", "-b", "client-a"]);
+    sb.run(&["init", "--new-id"]);
+    let variant_id = project_id(&sb.root);
+    assert_ne!(core_id, variant_id);
+    git_commit_all(&sb.root, "id de la variante");
+    write_manifest_with(
+        &sb.root,
+        "client-a",
+        "knowledge/client-a",
+        &git_oid(&sb.root, "HEAD"),
+        "variant_of = \"core\"\n",
+    );
+    git_commit_all(&sb.root, "alta de la variante");
+
+    // Core: un cambio que el core documenta (avanza su manifiesto).
+    git(&sb.root, &["checkout", "-q", "main"]);
+    fs::write(sb.root.join("src/core_change.py"), "y = 1\n").unwrap();
+    git_commit_all(&sb.root, "cambio del core");
+    write_tracking_manifest(
+        &sb.root,
+        "core",
+        "knowledge",
+        &git_oid(&sb.root, "HEAD"),
+        None,
+    );
+    git_commit_all(&sb.root, "core documentado");
+
+    // Variante: su propio cambio y el merge del core, sin conflictos.
+    git(&sb.root, &["checkout", "-q", "client-a"]);
+    fs::write(sb.root.join("src/client_only.py"), "z = 1\n").unwrap();
+    git_commit_all(&sb.root, "cambio del cliente");
+    git(&sb.root, &["merge", "-q", "--no-edit", "main"]);
+
+    let (code, json) = run_lang(&sb, "es", &["sync", "--format", "json"]);
+    assert_eq!(code, 0, "{json}");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["tracking"]["scope"], "client-a", "{json}");
+    // `src/core_change.py` es igual que en el core: heredado.
+    assert_eq!(v["tracking"]["inherited"], 1, "{json}");
+    let tasks = v["tracking"]["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1, "{json}");
+    let id = tasks[0].as_str().unwrap();
+    assert!(id.starts_with("UPD-client-a-"), "{id}");
+    let text = fs::read_to_string(
+        work_of(&sb, &variant_id)
+            .join("tasks")
+            .join(format!("{id}.md")),
+    )
+    .unwrap();
+    assert!(text.contains("src/client_only.py"), "{text}");
+    assert!(!text.contains("src/core_change.py"), "{text}");
+    assert!(text.contains("knowledge/client-a/"), "{text}");
+}
+
+/// `--discard`: salida explícita de un lote que ya no se puede aprobar
+/// (fuente cambiada después del objetivo) y de un lote huérfano
+/// (manifiesto borrado).
+#[test]
+fn sync_tracking_discard_releases_stuck_batches() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    git_init(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    git_commit_all(&sb.root, "adoc init");
+    write_tracking_manifest(
+        &sb.root,
+        "core",
+        "knowledge",
+        &git_oid(&sb.root, "HEAD"),
+        None,
+    );
+    git_commit_all(&sb.root, "manifiesto");
+    fs::write(sb.root.join("src/extra.py"), "x = 1\n").unwrap();
+    git_commit_all(&sb.root, "cambio del lote");
+    sb.run(&["sync"]);
+    let first = tracking_tasks(&sb.work());
+    assert_eq!(first.len(), 1, "{first:?}");
+
+    // Una fuente del lote cambia en un commit posterior: el rechazo indica
+    // la salida.
+    fs::write(sb.root.join("src/extra.py"), "x = 2\n").unwrap();
+    git_commit_all(&sb.root, "cambio posterior");
+    sb.run(&["task", "done", &first[0], "--force"]);
+    let err = sb.cmd().args(["sync", "--approve"]).assert().failure();
+    let stderr = String::from_utf8_lossy(&err.get_output().stderr).to_string();
+    assert!(stderr.contains("src/extra.py"), "{stderr}");
+    assert!(stderr.contains("--discard"), "{stderr}");
+
+    // Vista previa: no escribe nada.
+    let state_file = sb.work().join("state.json");
+    let manifest_file = sb.root.join("archeology-doc.tracking/core.toml");
+    let (state_before, manifest_before) = (
+        fs::read_to_string(&state_file).unwrap(),
+        fs::read_to_string(&manifest_file).unwrap(),
+    );
+    let out = sb.run(&["sync", "--discard", "--dry-run"]);
+    assert!(out.contains("se descartaría el lote"), "{out}");
+    assert_eq!(fs::read_to_string(&state_file).unwrap(), state_before);
+
+    // Descartado sin tocar el manifiesto; la tarea cerrada queda como
+    // historial y el siguiente `sync` crea un lote nuevo hasta HEAD.
+    let out = sb.run(&["sync", "--discard"]);
+    assert!(out.contains("Lote descartado"), "{out}");
+    assert_eq!(fs::read_to_string(&manifest_file).unwrap(), manifest_before);
+    sb.run(&["sync"]);
+    let tasks = tracking_tasks(&sb.work());
+    assert_eq!(tasks.len(), 2, "{tasks:?}");
+    let second = tasks.into_iter().find(|t| t != &first[0]).unwrap();
+    let text = fs::read_to_string(sb.work().join("tasks").join(format!("{second}.md"))).unwrap();
+    assert!(
+        text.contains(&format!(
+            "verified_commit_target: {}",
+            git_oid(&sb.root, "HEAD")
+        )),
+        "{text}"
+    );
+
+    // Manifiesto borrado con el lote en curso: `sync` se niega y
+    // `--discard` lo libera (la tarea sin cerrar se elimina).
+    fs::remove_dir_all(sb.root.join("archeology-doc.tracking")).unwrap();
+    let err = sb.cmd().args(["sync"]).assert().failure();
+    let stderr = String::from_utf8_lossy(&err.get_output().stderr).to_string();
+    assert!(stderr.contains("--discard"), "{stderr}");
+    let out = sb.run(&["sync", "--discard"]);
+    assert!(out.contains("Lote descartado"), "{out}");
+    assert!(!sb
+        .work()
+        .join("tasks")
+        .join(format!("{second}.md"))
+        .exists());
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
+    assert!(state["tracking"]["core"].is_null(), "{state}");
+    // Sin seguimiento, `sync` vuelve al flujo por hashes.
+    sb.run(&["sync"]);
+}
+
+/// Proyecto en un subdirectorio del repositorio: las rutas del lote son
+/// relativas a la raíz del proyecto y la documentación propia no genera
+/// tareas.
+#[test]
+fn sync_tracking_project_in_a_repo_subdirectory() {
+    let sb = Sandbox::new();
+    let proj = sb.root.join("app");
+    fixture(&proj);
+    git_init(&sb.root);
+    let adoc = |args: &[&str]| {
+        let out = sb.cmd().current_dir(&proj).args(args).assert().success();
+        String::from_utf8_lossy(&out.get_output().stdout).to_string()
+    };
+    adoc(&["init", "--yes", "--agent", "manual"]);
+    git_commit_all(&sb.root, "adoc init");
+    write_tracking_manifest(&proj, "core", "knowledge", &git_oid(&sb.root, "HEAD"), None);
+    git_commit_all(&sb.root, "manifiesto");
+    fs::write(proj.join("src/extra.py"), "x = 1\n").unwrap();
+    fs::create_dir_all(proj.join("knowledge")).unwrap();
+    fs::write(proj.join("knowledge/nota-suelta.md"), "# doc\n").unwrap();
+    git_commit_all(&sb.root, "cambio del lote");
+
+    let out = adoc(&["sync"]);
+    assert!(out.contains("lote nuevo"), "{out}");
+    let tasks = tracking_tasks(&sb.work());
+    assert_eq!(tasks.len(), 1, "{tasks:?}");
+    let text =
+        fs::read_to_string(sb.work().join("tasks").join(format!("{}.md", tasks[0]))).unwrap();
+    assert!(text.contains("src/extra.py"), "{text}");
+    assert!(!text.contains("app/src/extra.py"), "{text}");
+    assert!(text.contains("knowledge/modules/src.md"), "{text}");
+}
+
+/// Con OpenSpec, `scan` genera la skill que cierra el ciclo de un cambio:
+/// documentar en el vault lo implementado (notas, spec-report, decisiones)
+/// sin escribir en `openspec/specs/`.
+#[test]
+fn scan_writes_the_openspec_docs_skill_when_openspec_is_present() {
+    let sb = Sandbox::new();
+    copy_dir(&fixture_dir("with-openspec"), &sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    sb.run(&["scan"]);
+    let skill = fs::read_to_string(sb.root.join(".agents/skills/openspec-docs/SKILL.md")).unwrap();
+    assert!(skill.contains("name: openspec-docs"), "{skill}");
+    for fragment in [
+        "openspec/changes/<id>/",
+        "knowledge/specs/<capability>.md",
+        "type: spec-report",
+        "knowledge/memory/decisions.md",
+        "openspec/specs/",
+    ] {
+        assert!(skill.contains(fragment), "{fragment}: {skill}");
+    }
+    let agents = fs::read_to_string(sb.root.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("openspec-docs"), "{agents}");
+}
+
+/// Backend y frontend en el mismo repositorio como componentes: cada uno
+/// con su lote y su aprobación. Un cambio en el contrato de la API llega
+/// también al frontend si sus notas lo citan, y lo que no es de ningún
+/// alcance se informa.
+#[test]
+fn sync_tracking_components_have_their_own_batches() {
+    let sb = Sandbox::new();
+    fs::create_dir_all(sb.root.join("backend")).unwrap();
+    fs::create_dir_all(sb.root.join("frontend")).unwrap();
+    fs::write(sb.root.join("backend/openapi.yaml"), "openapi: 3.0.0\n").unwrap();
+    fs::write(sb.root.join("frontend/app.js"), "export const app = 1;\n").unwrap();
+    git_init(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    // Nota del frontend que cita su código y el contrato del backend.
+    fs::create_dir_all(sb.root.join("knowledge/frontend/modules")).unwrap();
+    fs::write(
+        sb.root.join("knowledge/frontend/modules/api-client.md"),
+        "---\nid: mod-api-client\ntype: module\nstatus: draft\nupdated: 2026-01-01\nsources:\n  - frontend/app.js:1\n  - backend/openapi.yaml:1\n---\n\n# Cliente de la API\n",
+    )
+    .unwrap();
+    git_commit_all(&sb.root, "adoc init");
+    let base = git_oid(&sb.root, "HEAD");
+    write_manifest_with(
+        &sb.root,
+        "backend",
+        "knowledge/backend",
+        &base,
+        "paths = [\"backend/\"]\n",
+    );
+    write_manifest_with(
+        &sb.root,
+        "frontend",
+        "knowledge/frontend",
+        &base,
+        "paths = [\"frontend/\"]\n",
+    );
+    git_commit_all(&sb.root, "componentes");
+
+    fs::write(sb.root.join("backend/openapi.yaml"), "openapi: 3.1.0\n").unwrap();
+    fs::write(sb.root.join("frontend/app.js"), "export const app = 2;\n").unwrap();
+    fs::write(sb.root.join("deploy.sh"), "echo deploy\n").unwrap();
+    git_commit_all(&sb.root, "cambio de API");
+
+    // Varios alcances: hay que elegir uno.
+    let err = sb.cmd().args(["sync"]).assert().failure();
+    let stderr = String::from_utf8_lossy(&err.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("--scope") && stderr.contains("backend, frontend"),
+        "{stderr}"
+    );
+
+    let sync_json = |scope: &str| {
+        let (code, out) = run_lang(&sb, "es", &["sync", "--scope", scope, "--format", "json"]);
+        assert_eq!(code, 0, "{out}");
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()
+    };
+    let task_text = |v: &serde_json::Value| {
+        let id = v["tracking"]["tasks"][0].as_str().unwrap().to_string();
+        fs::read_to_string(sb.work().join("tasks").join(format!("{id}.md"))).unwrap()
+    };
+
+    // Backend: su contrato, en su subárbol; `deploy.sh` no es de nadie.
+    let backend = sync_json("backend");
+    assert_eq!(
+        backend["tracking"]["tasks"].as_array().unwrap().len(),
+        1,
+        "{backend}"
+    );
+    assert_eq!(
+        backend["tracking"]["unscoped"],
+        serde_json::json!(["deploy.sh"])
+    );
+    let text = task_text(&backend);
+    assert!(text.contains("knowledge/backend/modules/"), "{text}");
+    assert!(!text.contains("frontend/app.js"), "{text}");
+
+    // Frontend: su nota revisa su código y el contrato que cita.
+    let frontend = sync_json("frontend");
+    assert_eq!(
+        frontend["tracking"]["tasks"].as_array().unwrap().len(),
+        1,
+        "{frontend}"
+    );
+    let text = task_text(&frontend);
+    assert!(
+        text.contains("knowledge/frontend/modules/api-client.md"),
+        "{text}"
+    );
+    assert!(text.contains("frontend/app.js"), "{text}");
+    assert!(text.contains("backend/openapi.yaml"), "{text}");
+
+    // Lotes independientes: descartar uno no toca el otro.
+    sb.run(&["sync", "--discard", "--scope", "backend"]);
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(sb.work().join("state.json")).unwrap()).unwrap();
+    assert!(state["tracking"]["backend"].is_null(), "{state}");
+    assert!(
+        state["tracking"]["frontend"]["batch"].is_object(),
+        "{state}"
+    );
+
+    // Componentes que se solapan: se rechaza antes de tocar nada.
+    write_manifest_with(
+        &sb.root,
+        "api",
+        "knowledge/api",
+        &base,
+        "paths = [\"backend/api\"]\n",
+    );
+    let err = sb
+        .cmd()
+        .args(["sync", "--scope", "frontend"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&err.get_output().stderr).to_string();
+    assert!(stderr.contains("se solapan"), "{stderr}");
+}
+
+/// Un proyecto anidado (subdirectorio con su propio archeology-doc.toml) se
+/// documenta por su cuenta: el de la raíz no lo escanea ni lo revisa.
+#[test]
+fn nested_projects_are_left_to_their_own_documentation() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    let nested = sb.root.join("tools/cli");
+    fixture(&nested);
+    git_init(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    let root_id = project_id(&sb.root);
+    sb.cmd()
+        .current_dir(&nested)
+        .args(["init", "--yes", "--agent", "manual"])
+        .assert()
+        .success();
+
+    sb.run(&["scan"]);
+    let inv = fs::read_to_string(work_of(&sb, &root_id).join("inventory.json")).unwrap();
+    assert!(inv.contains("src/main.py"), "{inv}");
+    assert!(!inv.contains("tools/cli"), "{inv}");
+
+    git_commit_all(&sb.root, "proyectos");
+    write_tracking_manifest(
+        &sb.root,
+        "core",
+        "knowledge",
+        &git_oid(&sb.root, "HEAD"),
+        None,
+    );
+    git_commit_all(&sb.root, "manifiesto");
+    fs::write(sb.root.join("src/extra.py"), "x = 1\n").unwrap();
+    fs::write(nested.join("src/extra.py"), "y = 1\n").unwrap();
+    git_commit_all(&sb.root, "cambios en ambos");
+
+    sb.run(&["sync"]);
+    let tasks = tracking_tasks(&work_of(&sb, &root_id));
+    assert_eq!(tasks.len(), 1, "{tasks:?}");
+    let text = fs::read_to_string(
+        work_of(&sb, &root_id)
+            .join("tasks")
+            .join(format!("{}.md", tasks[0])),
+    )
+    .unwrap();
+    assert!(text.contains("src/extra.py"), "{text}");
+    assert!(!text.contains("tools/cli"), "{text}");
+}
+
+/// Texto sin la región gestionada `name` (marcadores incluidos).
+fn without_region(text: &str, name: &str) -> String {
+    let begin = format!("<!-- archeology-doc:begin {name} -->");
+    let end = format!("<!-- archeology-doc:end {name} -->");
+    let start = text.find(&begin).expect("sin marcador de inicio");
+    let stop = text.find(&end).expect("sin marcador de fin") + end.len();
+    format!(
+        "{}{}",
+        &text[..start],
+        text[stop..].trim_start_matches('\n')
+    )
+}
+
+/// Texto con el contenido de la región `name` sustituido por `body`.
+fn with_region(text: &str, name: &str, body: &str) -> String {
+    let begin = format!("<!-- archeology-doc:begin {name} -->");
+    let end = format!("<!-- archeology-doc:end {name} -->");
+    let (head, rest) = text.split_once(&begin).expect("sin marcador de inicio");
+    let (_, tail) = rest.split_once(&end).expect("sin marcador de fin");
+    format!("{head}{begin}\n{body}\n{end}{tail}")
+}
+
+/// Destino (`# Produce`) de un archivo de tarea.
+fn task_produce(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .skip_while(|l| !l.starts_with("# Produce"))
+        .find_map(|l| l.strip_prefix("- `"))
+        .map(|l| l.trim_end_matches('`').to_string())
+        .expect("tarea sin # Produce")
+}
+
+/// Proyecto de una versión anterior: `sync` completa lo que falta del
+/// contexto para agentes (región `project`, adaptadores, skills) sin
+/// regenerar lo existente; la vista previa no escribe nada.
+#[test]
+fn sync_completes_missing_agent_context_pieces() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    sb.run(&[
+        "init",
+        "--yes",
+        "--agent",
+        "manual",
+        "--adapters",
+        "claude,copilot",
+    ]);
+    sb.run(&["scan"]);
+    // Como una versión anterior: sin CLAUDE.md, sin la skill de memoria y
+    // sin la región `project` en AGENTS.md.
+    fs::remove_file(sb.root.join("CLAUDE.md")).unwrap();
+    fs::remove_dir_all(sb.root.join(".agents/skills/project-memory")).unwrap();
+    let agents_path = sb.root.join("AGENTS.md");
+    let agents = fs::read_to_string(&agents_path).unwrap();
+    fs::write(&agents_path, without_region(&agents, "project")).unwrap();
+    // Un adaptador existente con su región editada: `sync` no lo regenera.
+    let copilot_path = sb.root.join(".github/copilot-instructions.md");
+    let copilot = with_region(
+        &fs::read_to_string(&copilot_path).unwrap(),
+        "pointer",
+        "Puntero propio.",
+    );
+    fs::write(&copilot_path, &copilot).unwrap();
+    let missing = serde_json::json!(["CLAUDE.md", ".agents/skills/project-memory/SKILL.md"]);
+
+    let (_, json) = run_lang(&sb, "es", &["sync", "--dry-run", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["agents_md"], "would_update", "{json}");
+    assert_eq!(v["context_completed"], missing, "{json}");
+    assert!(!sb.root.join("CLAUDE.md").exists());
+    assert!(!fs::read_to_string(&agents_path)
+        .unwrap()
+        .contains("archeology-doc:begin project"));
+
+    let (_, json) = run_lang(&sb, "es", &["sync", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["agents_md"], "updated", "{json}");
+    assert_eq!(v["context_completed"], missing, "{json}");
+    assert!(fs::read_to_string(sb.root.join("CLAUDE.md"))
+        .unwrap()
+        .contains("@AGENTS.md"));
+    assert!(sb
+        .root
+        .join(".agents/skills/project-memory/SKILL.md")
+        .is_file());
+    assert!(fs::read_to_string(&agents_path)
+        .unwrap()
+        .contains("archeology-doc:begin project"));
+    assert_eq!(fs::read_to_string(&copilot_path).unwrap(), copilot);
+
+    // Ya no falta nada.
+    let (_, json) = run_lang(&sb, "es", &["sync", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["agents_md"], "up_to_date", "{json}");
+    assert_eq!(v["context_completed"], serde_json::json!([]), "{json}");
+}
+
+/// Symlinks y submódulos del lote se comparan con el objetivo (el destino
+/// del enlace y el commit del submódulo) en vez de dejar un lote que nunca
+/// se podría aprobar.
+#[cfg(unix)]
+#[test]
+fn sync_tracking_symlinks_and_submodules_are_verifiable() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    git_init(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    git_commit_all(&sb.root, "adoc init");
+    write_tracking_manifest(
+        &sb.root,
+        "core",
+        "knowledge",
+        &git_oid(&sb.root, "HEAD"),
+        None,
+    );
+    git_commit_all(&sb.root, "manifiesto");
+
+    // Un symlink y un submódulo sin inicializar (gitlink) en el rango.
+    std::os::unix::fs::symlink("main.py", sb.root.join("src/link.py")).unwrap();
+    let sub_commit = git_oid(&sb.root, "HEAD");
+    git(&sb.root, &["add", "-A"]);
+    git(
+        &sb.root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{sub_commit},vendor/lib"),
+        ],
+    );
+    git(&sb.root, &["commit", "-q", "-m", "enlace y submódulo"]);
+    let target = git_oid(&sb.root, "HEAD");
+
+    let out = sb.run(&["sync"]);
+    assert!(out.contains("lote nuevo"), "{out}");
+    let work = sb.work();
+    let tasks = tracking_tasks(&work);
+    assert_eq!(tasks.len(), 2, "{tasks:?}");
+    for id in &tasks {
+        let text = fs::read_to_string(work.join("tasks").join(format!("{id}.md"))).unwrap();
+        let produce = sb.root.join(task_produce(&text));
+        fs::create_dir_all(produce.parent().unwrap()).unwrap();
+        fs::write(
+            &produce,
+            tracking_note(&format!("mod-{id}"), "src/main.py", &target, true),
+        )
+        .unwrap();
+        sb.run(&["task", "done", id]);
+    }
+    let out = sb.run(&["sync", "--approve"]);
+    assert!(out.contains("Lote aprobado"), "{out}");
+}
+
+/// Configuración por cliente en la misma rama: un alcance principal (sin
+/// `paths`, cubre el resto) y uno por carpeta de cliente, con su subárbol
+/// dentro del vault. El principal no toca las notas de los clientes; cada
+/// cliente revisa su configuración y lo que citan sus notas.
+#[test]
+fn sync_tracking_principal_scope_with_client_config_components() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    for client in ["client-a", "client-b"] {
+        fs::create_dir_all(sb.root.join(format!("config/clients/{client}"))).unwrap();
+        fs::write(
+            sb.root.join(format!("config/clients/{client}/app.yaml")),
+            "tax: 13\n",
+        )
+        .unwrap();
+    }
+    git_init(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    // Nota del cliente A que cita su configuración y código común.
+    fs::create_dir_all(sb.root.join("knowledge/clients/client-a/modules")).unwrap();
+    fs::write(
+        sb.root.join("knowledge/clients/client-a/modules/facturacion.md"),
+        "---\nid: mod-a-facturacion\ntype: module\nstatus: draft\nupdated: 2026-01-01\nsources:\n  - src/main.py:1\n  - config/clients/client-a/app.yaml:1\n---\n\n# Facturación (cliente A)\n",
+    )
+    .unwrap();
+    git_commit_all(&sb.root, "adoc init");
+    let base = git_oid(&sb.root, "HEAD");
+    write_manifest_with(&sb.root, "core", "knowledge", &base, "");
+    for client in ["client-a", "client-b"] {
+        write_manifest_with(
+            &sb.root,
+            client,
+            &format!("knowledge/clients/{client}"),
+            &base,
+            &format!("paths = [\"config/clients/{client}/\"]\n"),
+        );
+    }
+    git_commit_all(&sb.root, "alcances");
+
+    fs::write(sb.root.join("src/main.py"), "def main():\n    return 1\n").unwrap();
+    fs::write(
+        sb.root.join("config/clients/client-a/app.yaml"),
+        "tax: 15\n",
+    )
+    .unwrap();
+    git_commit_all(&sb.root, "cambios");
+
+    let sync_json = |scope: &str| {
+        let (code, out) = run_lang(&sb, "es", &["sync", "--scope", scope, "--format", "json"]);
+        assert_eq!(code, 0, "{out}");
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()
+    };
+    let task_text = |v: &serde_json::Value| {
+        let id = v["tracking"]["tasks"][0].as_str().unwrap().to_string();
+        fs::read_to_string(sb.work().join("tasks").join(format!("{id}.md"))).unwrap()
+    };
+
+    // Core: el código común en su nota, sin la nota ni la configuración del cliente.
+    let core = sync_json("core");
+    assert_eq!(
+        core["tracking"]["tasks"].as_array().unwrap().len(),
+        1,
+        "{core}"
+    );
+    assert_eq!(core["tracking"]["unscoped"], serde_json::json!([]));
+    let text = task_text(&core);
+    assert!(text.contains("src/main.py"), "{text}");
+    assert!(text.contains("knowledge/modules/"), "{text}");
+    assert!(!text.contains("clients/client-a"), "{text}");
+
+    // Cliente A: su nota revisa su configuración y el código común que cita.
+    let a = sync_json("client-a");
+    assert_eq!(a["tracking"]["tasks"].as_array().unwrap().len(), 1, "{a}");
+    let text = task_text(&a);
+    assert!(
+        text.contains("knowledge/clients/client-a/modules/facturacion.md"),
+        "{text}"
+    );
+    assert!(text.contains("config/clients/client-a/app.yaml"), "{text}");
+    assert!(text.contains("src/main.py"), "{text}");
+
+    // Cliente B: nada suyo cambió.
+    let b = sync_json("client-b");
+    assert_eq!(b["tracking"]["status"], "up_to_date", "{b}");
+}
+
+/// Sitio separado por cliente: notas comunes, las de su subárbol y las que
+/// lo nombran en `applies_to`; nunca las de otro cliente ni el dashboard.
+#[test]
+fn site_sync_scope_builds_a_separate_client_site() {
+    let sb = Sandbox::new();
+    fixture(&sb.root);
+    sb.run(&["init", "--yes", "--agent", "manual"]);
+    let base = "0".repeat(40);
+    write_manifest_with(&sb.root, "core", "knowledge", &base, "");
+    for client in ["client-a", "client-b"] {
+        write_manifest_with(
+            &sb.root,
+            client,
+            &format!("knowledge/clients/{client}"),
+            &base,
+            &format!("paths = [\"config/clients/{client}/\"]\n"),
+        );
+    }
+    let note = |rel: &str, extra: &str, body: &str| {
+        let path = sb.root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            format!("---\nid: n\ntype: module\n{extra}---\n\n# Nota\n\n{body}\n"),
+        )
+        .unwrap();
+    };
+    note(
+        "knowledge/modules/comun.md",
+        "",
+        "Ver [[solo-b]] y [[propia-a]].",
+    );
+    note(
+        "knowledge/features/solo-b.md",
+        "applies_to: [client-b]\n",
+        "Solo B.",
+    );
+    note(
+        "knowledge/features/a-y-b.md",
+        "applies_to: [client-a, client-b]\n",
+        "A y B.",
+    );
+    note("knowledge/clients/client-a/propia-a.md", "", "Propia de A.");
+    note("knowledge/clients/client-b/propia-b.md", "", "Propia de B.");
+
+    sb.run(&["site", "sync"]);
+    sb.run(&["site", "sync", "--scope", "client-a"]);
+    let site = sb.work().join("sites/client-a");
+    let wiki = site.join("wiki");
+    assert!(wiki.join("modules/comun.md").is_file());
+    assert!(wiki.join("features/a-y-b.md").is_file());
+    assert!(wiki.join("clients/client-a/propia-a.md").is_file());
+    assert!(!wiki.join("features/solo-b.md").exists());
+    assert!(!wiki.join("clients/client-b").exists());
+    // El enlace a una nota de otro cliente queda como texto.
+    let comun = fs::read_to_string(wiki.join("modules/comun.md")).unwrap();
+    assert!(
+        comun.contains("(/wiki/clients/client-a/propia-a)"),
+        "{comun}"
+    );
+    assert!(!comun.contains("/wiki/features/solo-b"), "{comun}");
+    // Configuración de VitePress sí; dashboard y grafo (todo el proyecto), no.
+    assert!(site.join(".vitepress/config.mts").is_file());
+    let sidebar = fs::read_to_string(site.join(".vitepress/sidebar.generated.json")).unwrap();
+    assert!(
+        !sidebar.contains("solo-b") && !sidebar.contains("/estado"),
+        "{sidebar}"
+    );
+    assert!(!site.join("estado.md").exists());
+    assert!(!site.join("hallazgos.md").exists());
+    // El sitio del repositorio sigue completo.
+    assert!(sb.root.join("docs/wiki/features/solo-b.md").is_file());
+    assert!(sb.root.join("docs/estado.md").is_file());
+    // Alcance desconocido: error con los disponibles.
+    let err = sb
+        .cmd()
+        .args(["site", "sync", "--scope", "client-z"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&err.get_output().stderr).to_string();
+    assert!(stderr.contains("client-a"), "{stderr}");
 }

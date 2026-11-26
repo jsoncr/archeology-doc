@@ -802,6 +802,9 @@ pub struct TaskMeta {
     /// Salidas de `produce` marcadas `(opcional)`: se validan si existen,
     /// pero la tarea no falla si el agente no las crea.
     pub optional: Vec<String>,
+    /// Tareas de un lote de seguimiento: OID objetivo que debe registrar
+    /// `verified_commit` en la nota destino (`None` en el resto de tareas).
+    pub verified_commit_target: Option<String>,
 }
 
 /// Un id de tarea forma nombres de archivo (`<id>.md`, `<id>.log`): solo
@@ -840,6 +843,7 @@ pub fn parse_task(text: &str) -> Option<TaskMeta> {
             .filter(|(p, optional)| *optional && !p.is_empty())
             .map(|(p, _)| p)
             .collect(),
+        verified_commit_target: get("verified_commit_target").filter(|t| !t.is_empty()),
     })
 }
 
@@ -1095,6 +1099,35 @@ pub fn task_read(text: &str) -> Vec<String> {
     crate::frontmatter::extract_frontmatter(text)
         .map(|(_, body)| section_items(&body, "read"))
         .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// Tareas de un lote de seguimiento (`adoc sync` con `archeology-doc.tracking/<scope>.toml`)
+// ---------------------------------------------------------------------------
+
+/// `UPD-<scope>-<hash8>`: id determinista del lote y el destino. El hash
+/// mezcla el OID objetivo y la nota destino, así el mismo destino en un lote
+/// distinto tiene otro id (y el mismo lote siempre los mismos).
+pub fn tracking_task_id(scope: &str, target: &str, dest: &str) -> String {
+    let hash = blake3::hash(format!("{target}\n{dest}").as_bytes())
+        .to_hex()
+        .to_string();
+    format!("{SYNC_TASK_PREFIX}{}-{}", slug(scope), &hash[..8])
+}
+
+/// Serializa una tarea de seguimiento: el frontmatter gestionado lleva
+/// `verified_commit_target` (OID que debe registrar `verified_commit` en la
+/// nota destino) y una sección `# Verificación` con lo que exige el lote.
+pub fn tracking_task_markdown(task: &Task, target: &str, rules: &TaskRules) -> String {
+    let text = task_to_markdown(task, rules);
+    let text = crate::frontmatter::set_field(&text, "verified_commit_target", target);
+    let lang = rules.lang;
+    format!(
+        "{}\n# {}\n{}\n",
+        text.trim_end(),
+        tl!(lang, "doc.task.section.verification"),
+        tl!(lang, "doc.task.tracking_verify", target = target).trim_end()
+    )
 }
 
 #[cfg(test)]
